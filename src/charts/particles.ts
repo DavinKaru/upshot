@@ -171,34 +171,6 @@ export function particlesUnderLine(
   return particles;
 }
 
-/**
- * Packs particles into a bar from `x0` to `x1`, beaded along its end at `edgeY` and thinning
- * towards zero at `zeroY`. Works both ways: a bar above zero hangs down from its top, and one
- * below zero rises up from its bottom. The scatter is scaled to the bar, so short and tall bars
- * both read as solid towards their end.
- */
-export function particlesInBar(
-  x0: number,
-  x1: number,
-  edgeY: number,
-  zeroY: number,
-  band: BandOptions = DEFAULT_BAND,
-): Particle[] {
-  const length = Math.abs(zeroY - edgeY);
-  if (x1 <= x0 || length < 0.5) return [];
-  const scaled: BandOptions = {
-    ...band,
-    spread: Math.max(6, length * 0.6),
-    maxDepth: length,
-  };
-  const down = edgeY <= zeroY;
-  // Beads hugging the end can sit deeper than a very short bar; leave those out so nothing
-  // crosses zero.
-  return particlesUnderLine([x0, x1], [0, 0], length, scaled)
-    .filter((p) => p.y <= length)
-    .map((p) => ({ ...p, y: down ? edgeY + p.y : edgeY - p.y }));
-}
-
 export interface RingSegment {
   /** Degrees clockwise from 12 o'clock. */
   start: number;

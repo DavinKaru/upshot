@@ -7,6 +7,7 @@ import {
   rect,
   usePathValue,
   vec,
+  type SkPathBuilder,
 } from '@shopify/react-native-skia';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { StyleSheet, Text, View, type LayoutChangeEvent } from 'react-native';
@@ -35,8 +36,18 @@ import { useTilt } from '@/lib/useTilt';
 import { colors, motion, spacing, type } from '@/theme/tokens';
 
 import { barAt, buildBarChart, type BarSlot } from './geometry';
-import { ALPHA_LEVELS, DEFAULT_BAND, type BandOptions } from './particles';
-import { barLayers, fallenY, fallProgress, sloshX, sloshY, type BarLayer } from './pour';
+import { ALPHA_LEVELS } from './particles';
+import {
+  DEFAULT_TUBE,
+  FRONT_END,
+  frontY,
+  packTube,
+  popScale,
+  sloshX,
+  sloshY,
+  tubeLayers,
+  type TubeLayer,
+} from './tube';
 
 interface SavingsRateChartProps {
   rate: SavingsRate;
@@ -56,34 +67,35 @@ const BOTTOM = 6;
 const LABEL_WIDTH = 40;
 /** How far the months you're not looking at fade back. */
 const DIMMED = 0.28;
-/** How long a month takes to fill with what was kept. */
-const POUR_MS = 1400;
-/** Months fill one after another on first showing, this far apart. */
-const POUR_STAGGER = 110;
-/** Corner radius of the track that shows what came in. */
+/** How long a month takes to pop down from what came in to what was kept. */
+const POP_MS = 1600;
+/** Months pop one after another on first showing, this far apart. */
+const POP_STAGGER = 110;
+/** Corner radius of the track that shows what came in, and of the shortfall's outline. */
 const TRACK_RADIUS = 4;
 /** How strongly the track shows: enough to see the top of what came in, no more. */
 const TRACK_OPACITY = 0.07;
-
-const barBand = (seed: number): BandOptions => ({
-  ...DEFAULT_BAND,
-  spacing: 3.8,
-  scatter: 8,
-  // A bar is only a few beads wide, so one cluster of big beads would swamp it.
-  clusterChance: 0.01,
-  seed,
-});
+/** The most of the chart's height a shortfall below zero can take before it's cut off. */
+const FLOOR = 1 / 3;
+/** The zigzag that marks a shortfall cut off at the bottom of the chart: tooth width and height. */
+const BREAK_TOOTH = 5;
+const BREAK_DEPTH = 3;
+/** How strongly the shortfall's outline and its faint fill show. */
+const SHORTFALL_LINE = 0.55;
+const SHORTFALL_FILL = 0.07;
 
 interface MonthBar {
   slot: BarSlot;
   /** SVG path of the faint track from zero up to what came in, or '' if nothing did. */
   track: string;
-  /** Screen y of the top of what came in, where the beads pour in from. */
+  /** Screen y of the top of what came in, where the beads start popping. */
   inY: number;
-  /** What was kept, from zero up. Empty when nothing was. */
-  kept: BarLayer[];
-  /** The grey bar below zero, when more went out than came in. Empty otherwise. */
-  overspent: BarLayer[];
+  /** Where the popping front stops: what was kept, or the bottom of the shortfall. */
+  targetY: number;
+  /** True when the shortfall runs past the bottom of the chart and is cut off there. */
+  broken: boolean;
+  /** The tube's beads, filled up to what came in, with when each pops. */
+  layers: TubeLayer[];
 }
 
 /** "29%", or "-9%" when more went out than came in. */
@@ -135,14 +147,44 @@ function trackPath(x0: number, x1: number, topY: number, zeroY: number): string 
   return `M ${x0} ${zeroY} V ${topY + r} Q ${x0} ${topY} ${x0 + r} ${topY} H ${x1 - r} Q ${x1} ${topY} ${x1} ${topY + r} V ${zeroY} Z`;
 }
 
+/** Draws the outline of a shortfall from zero down to `bottomY`, with a zigzag if it's cut off. */
+function drawShortfall(
+  builder: SkPathBuilder,
+  x0: number,
+  x1: number,
+  zeroY: number,
+  bottomY: number,
+  broken: boolean,
+) {
+  'worklet';
+  if (bottomY - zeroY < 0.5) return;
+  builder.moveTo(x0, zeroY);
+  if (broken) {
+    const teeth = Math.max(2, Math.round((x1 - x0) / BREAK_TOOTH));
+    const step = (x1 - x0) / teeth;
+    builder.lineTo(x0, bottomY);
+    for (let i = 1; i <= teeth; i++) {
+      builder.lineTo(x0 + step * i, i % 2 === 1 ? bottomY - BREAK_DEPTH : bottomY);
+    }
+  } else {
+    const r = Math.min(TRACK_RADIUS, (x1 - x0) / 2, bottomY - zeroY);
+    builder.lineTo(x0, bottomY - r);
+    builder.quadTo(x0, bottomY, x0 + r, bottomY);
+    builder.lineTo(x1 - r, bottomY);
+    builder.quadTo(x1, bottomY, x1, bottomY - r);
+  }
+  builder.lineTo(x1, zeroY);
+}
+
 /**
  * What you kept each month, in dollars, against what came in.
  *
- * Each month has a faint track up to what came in. Beads pour in from its top and pile up from
- * zero to what was kept; a month where more went out than came in pours a grey bar below zero
- * instead. The headline is the average month; tap a month to read it (and watch it fill again),
- * drag across to compare, and tap it again to go back to the average. Tilt the phone and the
- * particles slosh.
+ * Each month is a tube filled with beads up to what came in. What went out pops the beads from
+ * the top down, and what's left is what was kept. A month where more went out than came in pops
+ * every bead, and the shortfall carries on below zero as an empty red outline, cut off with a
+ * zigzag if it runs past the bottom of the chart. The headline is the average month; tap a month
+ * to read it (and watch it play again), drag across to compare, and tap it again to go back to
+ * the average. Tilt the phone and the top of each pile sloshes.
  */
 export function SavingsRateChart({
   rate,
@@ -181,6 +223,7 @@ export function SavingsRateChart({
         {
           reference: months.length > 0 ? averageKept : null,
           include: months.map((m) => m.moneyIn),
+          floor: FLOOR,
         },
       ),
     [months, averageKept, width, height],
@@ -189,15 +232,19 @@ export function SavingsRateChart({
     () =>
       geometry.bars.map((slot, i) => {
         const month = months[i];
-        const { zeroY } = geometry;
-        const kept = month?.kept ?? 0;
+        const { zeroY, floorY } = geometry;
         const inY = geometry.y(month?.moneyIn ?? 0);
+        // What was kept, held between zero and what came in, where the front stops popping.
+        const keptY = Math.max(Math.min(slot.y, zeroY), inY);
+        const targetY = Math.min(slot.y, floorY);
+        const beads = packTube(slot.x0, slot.x1, inY, zeroY, { ...DEFAULT_TUBE, seed: 101 + i });
         return {
           slot,
           track: trackPath(slot.x0, slot.x1, inY, zeroY),
           inY,
-          kept: kept > 0 ? barLayers(slot.x0, slot.x1, slot.y, zeroY, barBand(101 + i)) : [],
-          overspent: kept < 0 ? barLayers(slot.x0, slot.x1, slot.y, zeroY, barBand(7 + i)) : [],
+          targetY,
+          broken: slot.y > floorY + 0.5,
+          layers: tubeLayers(beads, inY, keptY, Math.max(targetY, inY), 7 + i),
         };
       }),
     [geometry, months],
@@ -317,7 +364,7 @@ export function SavingsRateChart({
                     ready={seen}
                     trigger={`${visits}:${replays[i] ?? 0}`}
                     delay={
-                      tapped === i ? 80 : (visits > 1 ? 250 : motion.chart * 0.7) + i * POUR_STAGGER
+                      tapped === i ? 80 : (visits > 1 ? 250 : motion.chart * 0.7) + i * POP_STAGGER
                     }
                     reduceMotion={reduceMotion}
                   />
@@ -385,70 +432,73 @@ interface BarProps {
   /** The chosen month, or -1. */
   active: SharedValue<number>;
   tilt: SharedValue<number>;
-  /** False until the chart has been on screen, so the months wait, empty, to be seen. */
+  /** False until the chart has been on screen, so the months wait, full, to be seen. */
   ready: boolean;
-  /** Changes whenever the month should fill again: the chart coming into view, or a tap. */
+  /** Changes whenever the month should play again: the chart coming into view, or a tap. */
   trigger: string;
-  /** How long to wait before filling. */
+  /** How long to wait before popping. */
   delay: number;
   reduceMotion: boolean;
 }
 
 /**
- * One month: the track of what came in, with what was kept pouring in from its top, faded back
- * while another month is chosen. A month where more went out than came in pours its grey bar
- * down from zero instead.
+ * One month: the track of what came in, filled with beads that pop from the top down to what was
+ * kept, and the outline of any shortfall below zero, all faded back while another month is chosen.
  */
 function Bar({ index, bar, zeroY, active, tilt, ready, trigger, delay, reduceMotion }: BarProps) {
-  const pour = useSharedValue(reduceMotion ? 1 : 0);
-  const { track, inY, kept, overspent, slot } = bar;
+  const pop = useSharedValue(reduceMotion ? 1 : 0);
+  const { track, inY, targetY, broken, layers, slot } = bar;
 
   useEffect(() => {
     if (reduceMotion) {
-      pour.value = 1;
+      pop.value = 1;
       return;
     }
-    pour.value = 0;
+    pop.value = 0;
     if (!ready) return;
-    pour.value = withDelay(delay, withTiming(1, { duration: POUR_MS, easing: Easing.linear }));
+    pop.value = withDelay(
+      delay,
+      withTiming(1, { duration: POP_MS, easing: Easing.inOut(Easing.quad) }),
+    );
     // `delay` is left out on purpose: it changes with the tap that also changes `trigger`, and
-    // a new delay alone shouldn't fill the month again.
+    // a new delay alone shouldn't play the month again.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [ready, trigger, kept, overspent, reduceMotion, pour]);
+  }, [ready, trigger, layers, reduceMotion, pop]);
 
   const opacity = useDerivedValue(() => (active.value < 0 || active.value === index ? 1 : DIMMED));
+  // The shortfall grows down from zero once the front has popped every bead and carries on.
+  const shortfall = usePathValue((builder) => {
+    'worklet';
+    if (targetY <= zeroY) return;
+    const t = pop.value;
+    const bottom = Math.max(zeroY, frontY(t, inY, targetY));
+    drawShortfall(builder, slot.x0, slot.x1, zeroY, bottom, broken && t >= FRONT_END);
+  });
 
   return (
     <Group opacity={opacity}>
       {track ? <Path path={track} color={colors.text} opacity={TRACK_OPACITY} /> : null}
-      {kept.map((layer, level) =>
-        layer.xs.length > 0 ? (
-          <PouredLayer
-            key={`kept-${level}`}
-            layer={layer}
-            slot={slot}
-            zeroY={zeroY}
-            fromY={inY}
-            pour={pour}
-            tilt={tilt}
-            color={colors.accent}
-            opacity={ALPHA_LEVELS[level] ?? 1}
+      {targetY > zeroY ? (
+        <>
+          <Path path={shortfall} color={colors.negative} opacity={SHORTFALL_FILL} />
+          <Path
+            path={shortfall}
+            color={colors.negative}
+            opacity={SHORTFALL_LINE}
+            style="stroke"
+            strokeWidth={1}
           />
-        ) : null,
-      )}
-      {overspent.map((layer, level) =>
+        </>
+      ) : null}
+      {layers.map((layer, level) =>
         layer.xs.length > 0 ? (
-          <PouredLayer
-            key={`overspent-${level}`}
+          <BeadLayer
+            key={level}
             layer={layer}
             slot={slot}
             zeroY={zeroY}
-            fromY={zeroY}
-            // Below zero the floor is the bar's far end, so that end fills first.
-            fromFarEnd
-            pour={pour}
+            pop={pop}
             tilt={tilt}
-            color={colors.textMuted}
             opacity={ALPHA_LEVELS[level] ?? 1}
           />
         ) : null,
@@ -457,58 +507,41 @@ function Bar({ index, bar, zeroY, active, tilt, ready, trigger, delay, reduceMot
   );
 }
 
-interface PouredLayerProps {
-  layer: BarLayer;
+interface BeadLayerProps {
+  layer: TubeLayer;
   slot: BarSlot;
   zeroY: number;
-  /** Where the particles fall from. */
-  fromY: number;
-  /** True when the pile rests on the bar's far end rather than on zero. */
-  fromFarEnd?: boolean;
-  pour: SharedValue<number>;
+  pop: SharedValue<number>;
   tilt: SharedValue<number>;
-  color: string;
   opacity: number;
 }
 
 /**
- * One opacity level of a bar, pouring in: each particle falls from `fromY` to its place, the
- * bottom of the pile first and the beaded surface last, then sloshes as the phone tilts.
+ * One opacity level of a tube's beads: each pops when the front reaches it, unless it's kept, and
+ * the kept surface sloshes as the phone tilts.
  */
-function PouredLayer({
-  layer,
-  slot,
-  zeroY,
-  fromY,
-  fromFarEnd = false,
-  pour,
-  tilt,
-  color,
-  opacity,
-}: PouredLayerProps) {
-  const { xs, ys, rs, weights, loose } = layer;
+function BeadLayer({ layer, slot, zeroY, pop, tilt, opacity }: BeadLayerProps) {
+  const { xs, ys, rs, pops, weights } = layer;
   const { x0, x1, cx } = slot;
   const path = usePathValue((builder) => {
     'worklet';
-    const t = pour.value;
+    const t = pop.value;
     const g = tilt.value;
     for (let i = 0; i < xs.length; i++) {
-      const weight = weights[i] ?? 0;
-      // Weight is 1 at the bar's end and 0 at zero, which is how far up the pile it rests.
-      const fall = fallProgress(fromFarEnd ? 1 - weight : weight, t);
-      if (fall < 0) continue;
+      const scale = popScale(t, pops[i] ?? 0);
+      if (scale <= 0) continue;
       const x = xs[i] ?? 0;
-      const y = fall >= 1 ? (ys[i] ?? 0) : fallenY(fromY, ys[i] ?? 0, fall);
-      // Particles grow to full size over the start of their fall, rather than popping in.
-      const r = (rs[i] ?? 1) * Math.min(1, 0.4 + fall * 3);
-      if (g === 0) {
+      const y = ys[i] ?? 0;
+      const r = (rs[i] ?? 1) * scale;
+      const weight = weights[i] ?? 0;
+      if (g === 0 || weight === 0) {
         builder.addCircle(x, y, r);
         continue;
       }
-      builder.addCircle(sloshX(x, loose[i] ?? 0, g, x0, x1), sloshY(y, x, weight, g, cx, zeroY), r);
+      builder.addCircle(sloshX(x, weight, g, x0, x1), sloshY(y, x, weight, g, cx, zeroY), r);
     }
   });
-  return <Path path={path} color={color} opacity={opacity} />;
+  return <Path path={path} color={colors.accent} opacity={opacity} />;
 }
 
 const styles = StyleSheet.create({
