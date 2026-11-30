@@ -131,8 +131,17 @@ export class UpAbortedError extends UpApiError {
 
 export const REDACTED = '[redacted]';
 
+function percentEncoded(secret: string): string {
+  try {
+    return encodeURIComponent(secret);
+  } catch {
+    return secret; // A lone surrogate can't be encoded, so there's no encoded copy to find.
+  }
+}
+
 /**
- * Removes every occurrence of `secret` from `text`. Replaces repeatedly, so that text built to
+ * Removes every occurrence of `secret` from `text`, and of its percent-encoded spelling, in case
+ * a server echoes the token back from a URL. Replaces repeatedly, so that text built to
  * reassemble the secret around a replacement still can't. That terminates because tokens are
  * longer than the replacement (see `assertValidToken`), so each pass makes the text shorter.
  */
@@ -140,8 +149,11 @@ export function redact(text: string, secret: string): string {
   if (secret.length <= REDACTED.length) {
     throw new RangeError('Secrets to redact must be longer than the replacement text.');
   }
+  const spellings = [...new Set([secret, percentEncoded(secret)])];
   let out = text;
-  while (out.includes(secret)) out = out.split(secret).join(REDACTED);
+  while (spellings.some((s) => out.includes(s))) {
+    for (const s of spellings) out = out.split(s).join(REDACTED);
+  }
   return out;
 }
 

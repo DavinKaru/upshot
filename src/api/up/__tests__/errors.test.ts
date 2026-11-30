@@ -105,3 +105,18 @@ describe('error classes', () => {
     expect(new UpRequestError(400, null, null).message).toContain('(400)');
   });
 });
+
+describe('redact and encoded copies', () => {
+  it('also removes the percent-encoded spelling of the secret', () => {
+    const encoded = encodeURIComponent(FAKE_TOKEN);
+    expect(encoded).not.toBe(FAKE_TOKEN);
+    const out = redact(`echo ${encoded} and ${FAKE_TOKEN}`, FAKE_TOKEN);
+    expect(out).not.toContain(encoded);
+    expect(out).not.toContain(FAKE_TOKEN);
+  });
+
+  it('copes with a secret that cannot be percent-encoded', () => {
+    const odd = `${'x'.repeat(12)}\ud800`;
+    expect(redact(`a${odd}b`, odd)).toBe(`a${REDACTED}b`);
+  });
+});
