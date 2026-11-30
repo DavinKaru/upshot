@@ -5,10 +5,16 @@ import {
   listBody,
   recordingSleep,
   scriptedFetch,
+  upErrorBody,
 } from '@/test/upFakes';
 
 import { createUpClient, loopKey } from '../client';
-import { UpApiError, UpRateLimitedError, UpUnexpectedResponseError } from '../errors';
+import {
+  UpApiError,
+  UpRateLimitedError,
+  UpRequestError,
+  UpUnexpectedResponseError,
+} from '../errors';
 import type { FetchLike, ResponseLike } from '../http';
 
 /** Responses from a broken platform or a hostile server, found in adversarial review. */
@@ -28,18 +34,55 @@ async function caught(promise: Promise<unknown>): Promise<unknown> {
 }
 
 describe('loopKey', () => {
-  it('upper-cases percent-escape hex', () => {
-    expect(loopKey(`${BASE}/transactions?page%5bsize%5d=100`)).toBe(
-      `${BASE}/transactions?page%5Bsize%5D=100`,
-    );
+  it('spells escaped and plain brackets, in either hex case, the same way', () => {
+    const plain = `${BASE}/transactions?page[size]=100`;
+    expect(loopKey(`${BASE}/transactions?page%5bsize%5d=100`)).toBe(plain);
+    expect(loopKey(`${BASE}/transactions?page%5Bsize%5D=100`)).toBe(plain);
+    expect(loopKey(plain)).toBe(plain);
   });
 
-  it('decodes escaped characters that never need escaping', () => {
+  it('decodes escaped letters and symbols', () => {
     expect(loopKey(`${BASE}/%61ccounts?x=%7E%2d`)).toBe(`${BASE}/accounts?x=~-`);
   });
 
-  it('keeps escapes that matter', () => {
-    expect(loopKey(`${BASE}/t?a=%26%3D%2F%20`)).toBe(`${BASE}/t?a=%26%3D%2F%20`);
+  it('keeps escapes of delimiters and spaces, in upper case', () => {
+    expect(loopKey(`${BASE}/t?a=%26%3d%2F%20%2b%25`)).toBe(`${BASE}/t?a=%26%3D%2F%20%2B%25`);
+  });
+});
+
+describe('a next link with brackets escaped one way, then the other', () => {
+  it('stops before re-requesting the page, so no transaction is yielded twice', async () => {
+    const fetch = scriptedFetch([
+      { body: listBody([tx(1)], `${BASE}/transactions?page%5Bafter%5D=c1&page%5Bsize%5D=100`) },
+      { body: listBody([tx(2)], `${BASE}/transactions?page[after]=c1&page[size]=100`) },
+      { body: listBody([tx(2)]) },
+    ]);
+    const client = createUpClient({ token: FAKE_TOKEN, fetch, sleep: recordingSleep().sleep });
+    const seen: string[] = [];
+    const error = await caught(
+      (async () => {
+        for await (const t of client.transactions()) seen.push(t.id);
+      })(),
+    );
+    expect((error as UpUnexpectedResponseError).reason).toBe('pagination-loop');
+    expect(fetch.calls).toHaveLength(2);
+    expect(new Set(seen).size).toBe(seen.length);
+  });
+});
+
+describe('a token echoed with lower-case percent-escapes', () => {
+  const lowerHex = encodeURIComponent(FAKE_TOKEN).replace(/%[0-9A-F]{2}/g, (m) => m.toLowerCase());
+
+  it('is redacted from Up’s error text', async () => {
+    expect(decodeURIComponent(lowerHex)).toBe(FAKE_TOKEN);
+    const fetch = scriptedFetch([
+      { status: 400, body: upErrorBody(400, `Bad token ${lowerHex}`, `Got Bearer ${lowerHex}`) },
+    ]);
+    const client = createUpClient({ token: FAKE_TOKEN, fetch, sleep: recordingSleep().sleep });
+    const error = await caught(client.ping());
+    expect(error).toBeInstanceOf(UpRequestError);
+    expect(everythingVisible(error)).not.toContain(lowerHex);
+    expect(decodeURIComponent(everythingVisible(error))).not.toContain(FAKE_TOKEN);
   });
 });
 

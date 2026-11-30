@@ -89,15 +89,48 @@ export interface UpClient {
   categories(options?: CallOptions & { parentId?: string }): Promise<CategoryResource[]>;
 }
 
-const RFC_3339 = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?(Z|[+-]\d{2}:\d{2})$/;
+const RFC_3339 =
+  /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d{1,9})?(?:Z|[+-](\d{2}):(\d{2}))$/;
+
+/**
+ * Checks every field of an RFC 3339 date-time by hand, rather than with `Date.parse`, which rolls
+ * 31 February over into March and varies between engines.
+ */
+function isRfc3339(value: string): boolean {
+  const match = RFC_3339.exec(value);
+  if (!match) return false;
+  const [year, month, day, hour, minute, second, offsetHour = '0', offsetMinute = '0'] = match
+    .slice(1)
+    .map((part) => part ?? '0');
+  const y = Number(year);
+  const leap = (y % 4 === 0 && y % 100 !== 0) || y % 400 === 0;
+  const daysInMonth = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][
+    Number(month) - 1
+  ];
+  if (daysInMonth === undefined) return false;
+  return (
+    Number(month) >= 1 &&
+    Number(month) <= 12 &&
+    Number(day) >= 1 &&
+    Number(day) <= daysInMonth &&
+    Number(hour) <= 23 &&
+    Number(minute) <= 59 &&
+    Number(second) <= 60 && // RFC 3339 allows a leap second
+    Number(offsetHour) <= 23 &&
+    Number(offsetMinute) <= 59
+  );
+}
 
 /** Formats a filter date as RFC 3339. A `Date` becomes UTC, so the device's time zone can't change it. */
 export function toRfc3339(value: Date | string, name: string): string {
   if (value instanceof Date) {
     if (Number.isNaN(value.getTime())) throw new RangeError(`${name} is an invalid date.`);
-    return value.toISOString();
+    // Outside years 0000 to 9999, toISOString gives "+010000-…", which isn't RFC 3339.
+    const text = value.toISOString();
+    if (!isRfc3339(text)) throw new RangeError(`${name} must be between the years 0 and 9999.`);
+    return text;
   }
-  if (typeof value !== 'string' || !RFC_3339.test(value) || Number.isNaN(Date.parse(value))) {
+  if (typeof value !== 'string' || !isRfc3339(value)) {
     throw new RangeError(
       `${name} must be an RFC 3339 date-time, such as 2026-11-01T00:00:00+11:00.`,
     );
@@ -130,18 +163,21 @@ function transactionQuery(filters: TransactionFilters = {}) {
   };
 }
 
-const UNRESERVED = /[A-Za-z0-9\-._~]/;
+/** Characters whose escaped and plain forms mean different things in a URL. */
+const DELIMITERS = new Set(['%', '&', '=', '+', '/', '?', '#', ';']);
 
 /**
  * Spells a URL one way, so the same request can't pass the loop check by being spelt
- * differently: percent-escapes get upper-case hex (`%5b` → `%5B`), and escaped characters that
- * never need escaping are decoded (`%41` → `A`), as RFC 3986 §6.2.2 allows. Reordered query
- * parameters still look different; `maxPages` bounds that case.
+ * differently. Escapes of printable ASCII are decoded (`%41` → `A`, `%5b` and `%5B` → `[`),
+ * except for delimiters, whose escapes just get upper-case hex (`%26` stays `%26`, never `&`).
+ * Reordered query parameters still look different; `maxPages` bounds that case.
  */
 export function loopKey(url: string): string {
   return url.replace(/%([0-9A-Fa-f]{2})/g, (_escape, hex: string) => {
-    const char = String.fromCharCode(parseInt(hex, 16));
-    return UNRESERVED.test(char) ? char : `%${hex.toUpperCase()}`;
+    const code = parseInt(hex, 16);
+    const char = String.fromCharCode(code);
+    const printable = code > 0x20 && code < 0x7f;
+    return printable && !DELIMITERS.has(char) ? char : `%${hex.toUpperCase()}`;
   });
 }
 

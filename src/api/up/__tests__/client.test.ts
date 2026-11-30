@@ -186,17 +186,41 @@ describe('transactions', () => {
     ).toThrow(RangeError);
   });
 
-  it.each(['yesterday', '2026-11-01', '2026-11-01T00:00:00', '2026-13-45T99:00:00Z'])(
-    'rejects the date %p',
-    (since) => {
-      expect(() => client(scriptedFetch([])).transactions({ since })).toThrow(RangeError);
-    },
-  );
+  it.each([
+    'yesterday',
+    '2026-11-01',
+    '2026-11-01T00:00:00',
+    '2026-13-45T99:00:00Z',
+    '2026-02-31T00:00:00Z',
+    '2026-02-29T00:00:00Z',
+    '2026-11-01T24:00:00Z',
+    '2026-11-01T00:60:00Z',
+    '2026-11-01T00:00:00+24:00',
+    '2026-00-10T00:00:00Z',
+  ])('rejects the date %p', (since) => {
+    expect(() => client(scriptedFetch([])).transactions({ since })).toThrow(RangeError);
+  });
 
   it('rejects an invalid Date', () => {
     expect(() => client(scriptedFetch([])).transactions({ until: new Date(NaN) })).toThrow(
       RangeError,
     );
+  });
+
+  it.each([new Date(Date.UTC(10000, 0, 1)), new Date(Date.UTC(-1, 0, 1))])(
+    'rejects %p, which toISOString can only write as an expanded year',
+    (until) => {
+      expect(() => client(scriptedFetch([])).transactions({ until })).toThrow(RangeError);
+    },
+  );
+
+  it.each([
+    '2028-02-29T00:00:00Z',
+    '2000-02-29T00:00:00Z',
+    '2026-12-31T23:59:60Z',
+    '0000-02-29T00:00:00Z',
+  ])('accepts the real (if unusual) date %p', (since) => {
+    expect(() => client(scriptedFetch([])).transactions({ since })).not.toThrow();
   });
 
   it('yields transactions from every page in order', async () => {
