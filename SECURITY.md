@@ -29,6 +29,10 @@ If you think your Up personal access token has been exposed, revoke it in the Up
 new one. A token can read your accounts and transactions, change tags and categories, and set up
 webhooks that send your transaction events to another server. It can't move money.
 
+Up's API reference doesn't say whether webhooks set up with a token stop when it's revoked, so after
+a leak, also check for webhooks you don't recognise. The [threat model](docs/security/threat-model.md)
+has the details.
+
 ## Supported versions
 
 Upshot hasn't been released yet. Once it is, only the latest version will get security fixes.
