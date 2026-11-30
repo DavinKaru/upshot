@@ -406,6 +406,14 @@ describe('getJson', () => {
       expect(fetch).toHaveBeenCalledTimes(1);
     });
 
+    it('reports an abort as an abort, not a timeout, even with no retries left', async () => {
+      const controller = new AbortController();
+      const { deps } = setup(hangingFetch(), { retry: { ...DEFAULT_RETRY, maxAttempts: 1 } });
+      const result = caught(getJson(URL, FAKE_TOKEN, deps, controller.signal));
+      controller.abort();
+      expect(await result).toBeInstanceOf(UpAbortedError);
+    });
+
     it('passes the abort on to fetch', async () => {
       const controller = new AbortController();
       const fetch = jest.fn(hangingFetch());

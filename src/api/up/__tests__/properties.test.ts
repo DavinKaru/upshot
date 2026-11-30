@@ -157,7 +157,11 @@ describe('properties', () => {
         ),
         async ({ token, responses, next }) => {
           const queue = [...responses];
+          let calls = 0;
           const fetch: FetchLike = async () => {
+            // After the scripted responses, every page links to the same `next`. The client must
+            // stop (loop check or host check) long before this many requests.
+            if (++calls > 50) throw new Error('runaway pagination');
             const step = queue.shift() ?? fakeResponse({ body: listBody([], next) });
             if (step instanceof Error) throw step;
             return step;
@@ -172,6 +176,7 @@ describe('properties', () => {
             const error = await errorFrom(run);
             if (error !== null) expect(everythingVisible(error)).not.toContain(token);
           }
+          expect(calls).toBeLessThanOrEqual(50);
         },
       ),
       RUNS,
