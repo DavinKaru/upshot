@@ -96,10 +96,10 @@ doesn't fetch or store any transactions yet; that's M3.
 | Encrypted SQLite (expo-sqlite with SQLCipher) and Drizzle schema; generate a key and keep it in SecureStore | Feature |
 | Startup check: `PRAGMA cipher_version`, refusing to run if the database isn't encrypted | Security |
 | Exclude the database from iCloud and Android backups | Security |
-| First-run sync: download the full history, with a progress UI | Feature |
+| First-run sync: download the full history, newest first, and let the user in once the current month has loaded, with a progress bar showing how far back it has reached | Feature |
 | Ongoing sync: re-fetch from 7 days before the last sync to catch transactions that settled or were deleted; sync when the app opens and on pull-to-refresh | Feature |
 | Balance history: rebuild past balances from the current balance and the transaction history (this feeds Chart 1) | Feature |
-| Charts on real data: switch from demo data, keeping demo mode available | Feature |
+| Charts on real data: switch from demo data, with a Settings switch to flip back to demo data without disconnecting | Feature |
 
 ## M4 — Insights for V1
 
@@ -150,6 +150,9 @@ doesn't fetch or store any transactions yet; that's M3.
 | 4 | Chart 2 | **Category breakdown.** The spending pace chart (this month vs last month) goes into M4 |
 | 5 | Visibility | **Public from the start**, for both the repo and the GitHub Project |
 | 6 | Analytics | **None.** Upshot never tracks its users: no analytics, crash reporting or usage data, opt-in or otherwise |
+| 7 | First sync | **All history, newest first.** Recent months arrive first, so charts work within seconds while older years keep loading |
+| 8 | Sync progress | **Let the user in early.** Home opens once the current month has loaded; a progress bar shows how far back the sync has reached |
+| 9 | Demo mode | **Always available.** After connecting, a switch in Settings flips between your data and demo data |
 
 ### Public from day one: implications
 
