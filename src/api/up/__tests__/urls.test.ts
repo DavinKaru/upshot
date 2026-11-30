@@ -101,3 +101,34 @@ describe('assertValidToken', () => {
     if (typeof token === 'string' && token.length > 0) expect(message).not.toContain(token);
   });
 });
+
+describe('isUpApiUrl and paths that leave /api/v1/ or repeat a page', () => {
+  it.each([
+    'https://api.up.com.au/api/v1/../../oauth/authorize',
+    'https://api.up.com.au/api/v1/%2e%2e/%2e%2e/somewhere-else',
+    'https://api.up.com.au/api/v1/.%2E/.%2E/somewhere-else',
+    'https://api.up.com.au/api/v1/./transactions',
+    'https://api.up.com.au/api/v1/x/../transactions?page%5Bsize%5D=100',
+  ])('rejects the dot segments in %s', (url) => {
+    expect(isUpApiUrl(url)).toBe(false);
+  });
+
+  it('rejects a fragment, which fetch would drop', () => {
+    expect(isUpApiUrl('https://api.up.com.au/api/v1/transactions#2')).toBe(false);
+  });
+
+  it('still accepts dots inside a segment and encoded dots in the query', () => {
+    expect(isUpApiUrl('https://api.up.com.au/api/v1/accounts/a.b/transactions')).toBe(true);
+    expect(isUpApiUrl('https://api.up.com.au/api/v1/transactions?x=..&y=%2e%2e')).toBe(true);
+  });
+});
+
+describe('pathSegment and dot segments', () => {
+  it.each(['.', '..', '%2e%2E'])('refuses %p, which would climb out of the path', (value) => {
+    expect(() => pathSegment(value, 'accountId')).toThrow(TypeError);
+  });
+
+  it('allows dots inside a value', () => {
+    expect(pathSegment('a..b', 'accountId')).toBe('a..b');
+  });
+});

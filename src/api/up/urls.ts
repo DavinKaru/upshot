@@ -21,9 +21,23 @@ function hasUnsafeCharacter(url: string): boolean {
   return false;
 }
 
-/** True only for an `https` URL on `api.up.com.au`, under `/api/v1/`. */
+/** "." or "..", spelt plainly or percent-encoded, which URL parsers resolve away. */
+function isDotSegment(segment: string): boolean {
+  const decoded = segment.toLowerCase().split('%2e').join('.');
+  return decoded === '.' || decoded === '..';
+}
+
+/**
+ * True only for an `https` URL on `api.up.com.au` whose path stays under `/api/v1/`. Also
+ * refuses a `#fragment` (Up never sends one, and `fetch` drops it, so two links differing only
+ * there would be the same request) and dot segments (which would let one page be spelt many ways,
+ * or step outside `/api/v1/`).
+ */
 export function isUpApiUrl(url: unknown): url is string {
-  return typeof url === 'string' && url.startsWith(UP_API_PREFIX) && !hasUnsafeCharacter(url);
+  if (typeof url !== 'string' || !url.startsWith(UP_API_PREFIX)) return false;
+  if (hasUnsafeCharacter(url) || url.includes('#')) return false;
+  const path = url.slice(UP_API_PREFIX.length).split('?')[0]!;
+  return !path.split('/').some(isDotSegment);
 }
 
 /** Builds `${UP_API_BASE_URL}${path}?query`, leaving out undefined query values. */
@@ -40,6 +54,8 @@ export function pathSegment(value: string, name: string): string {
   if (typeof value !== 'string' || value.length === 0) {
     throw new TypeError(`${name} must be a non-empty string.`);
   }
+  // encodeURIComponent leaves "." alone, so ".." would climb out of the path.
+  if (isDotSegment(value)) throw new TypeError(`${name} can't be "." or "..".`);
   return encodeURIComponent(value);
 }
 

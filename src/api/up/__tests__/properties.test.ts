@@ -38,7 +38,9 @@ function isUpHostByUrlParser(url: string): boolean {
       parsed.hostname === 'api.up.com.au' &&
       parsed.port === '' &&
       parsed.username === '' &&
-      parsed.password === ''
+      parsed.password === '' &&
+      parsed.pathname.startsWith('/api/v1/') &&
+      parsed.hash === ''
     );
   } catch {
     return false;
@@ -59,6 +61,10 @@ const hostileLink = (token: string) =>
       '/api/v1/transactions',
       ' https://api.up.com.au/api/v1/transactions',
       'https://API.up.com.au/api/v1/transactions',
+      'https://api.up.com.au/api/v1/../../oauth',
+      'https://api.up.com.au/api/v1/%2e%2e/%2E%2e/x',
+      'https://api.up.com.au/api/v1/.%2E/x',
+      'https://api.up.com.au/api/v1/transactions#again',
       `https://evil.example/collect?t=${token}`,
     ),
     fc.string().map((s) => `https://api.up.com.au/api/v1/${s}`),
