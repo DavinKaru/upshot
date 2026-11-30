@@ -16,6 +16,7 @@ import type {
   PingResponse,
   TransactionResource,
 } from './types';
+import { isRfc3339 } from './dates';
 import { assertValidToken, buildUpUrl, isUpApiUrl, pathSegment } from './urls';
 import {
   isAccount,
@@ -87,38 +88,6 @@ export interface UpClient {
   ): AsyncGenerator<TransactionResource>;
   /** Every category. Up doesn't paginate this list. */
   categories(options?: CallOptions & { parentId?: string }): Promise<CategoryResource[]>;
-}
-
-const RFC_3339 =
-  /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d{1,9})?(?:Z|[+-](\d{2}):(\d{2}))$/;
-
-/**
- * Checks every field of an RFC 3339 date-time by hand, rather than with `Date.parse`, which rolls
- * 31 February over into March and varies between engines.
- */
-function isRfc3339(value: string): boolean {
-  const match = RFC_3339.exec(value);
-  if (!match) return false;
-  const [year, month, day, hour, minute, second, offsetHour = '0', offsetMinute = '0'] = match
-    .slice(1)
-    .map((part) => part ?? '0');
-  const y = Number(year);
-  const leap = (y % 4 === 0 && y % 100 !== 0) || y % 400 === 0;
-  const daysInMonth = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][
-    Number(month) - 1
-  ];
-  if (daysInMonth === undefined) return false;
-  return (
-    Number(month) >= 1 &&
-    Number(month) <= 12 &&
-    Number(day) >= 1 &&
-    Number(day) <= daysInMonth &&
-    Number(hour) <= 23 &&
-    Number(minute) <= 59 &&
-    Number(second) <= 60 && // RFC 3339 allows a leap second
-    Number(offsetHour) <= 23 &&
-    Number(offsetMinute) <= 59
-  );
 }
 
 /** Formats a filter date as RFC 3339. A `Date` becomes UTC, so the device's time zone can't change it. */
@@ -302,7 +271,11 @@ export function createUpClient(options: UpClientOptions): UpClient {
   ): AsyncGenerator<T> {
     const fetchPage = async (url: string) => parsePage(await get(url, signal), item);
     for await (const page of paginate(firstUrl, fetchPage, maxPages, signal)) {
-      yield* page.data;
+      // Check between items too, so an abort stops the rest of a page as well as the next one.
+      for (const entry of page.data) {
+        if (signal?.aborted) throw new UpAbortedError();
+        yield entry;
+      }
     }
   }
 

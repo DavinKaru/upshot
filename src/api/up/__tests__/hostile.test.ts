@@ -10,6 +10,7 @@ import {
 
 import { createUpClient, loopKey } from '../client';
 import {
+  UpAbortedError,
   UpApiError,
   UpRateLimitedError,
   UpRequestError,
@@ -148,5 +149,27 @@ describe('a Retry-After too large to represent', () => {
     expect((error as UpRateLimitedError).message).toMatch(/very long time/);
     expect(fetch.calls).toHaveLength(1);
     expect(waits).toEqual([]);
+  });
+});
+
+describe('a body that happens to match an internal marker', () => {
+  it('is invalid JSON, not a cancellation', async () => {
+    const fetch = scriptedFetch([{ body: 'stopped' }]);
+    const client = createUpClient({ token: FAKE_TOKEN, fetch, sleep: recordingSleep().sleep });
+    const error = await caught(client.ping());
+    expect(error).not.toBeInstanceOf(UpAbortedError);
+    expect((error as UpUnexpectedResponseError).reason).toBe('invalid-json');
+  });
+});
+
+describe('aborting part way through a page', () => {
+  it('stops yielding the rest of the page', async () => {
+    const fetch = scriptedFetch([{ body: listBody([tx(1), tx(2), tx(3)]) }]);
+    const client = createUpClient({ token: FAKE_TOKEN, fetch, sleep: recordingSleep().sleep });
+    const controller = new AbortController();
+    const iterator = client.transactions({}, { signal: controller.signal });
+    await iterator.next();
+    controller.abort();
+    await expect(iterator.next()).rejects.toBeInstanceOf(UpAbortedError);
   });
 });

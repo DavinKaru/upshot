@@ -156,6 +156,9 @@ function ensureFromUp(finalUrl: unknown) {
   }
 }
 
+/** Wins the race when a request is stopped. A symbol, so no response body can be mistaken for it. */
+const STOPPED: unique symbol = Symbol('stopped');
+
 type Attempt =
   | { outcome: 'done'; body: unknown }
   | { outcome: 'retry'; error: UpApiError; retryAfterMs: number | null };
@@ -182,8 +185,8 @@ async function attempt(
   // Settles as soon as either the timeout or the caller aborts, even if `fetch` or reading the
   // body ignores the signal.
   let stopWaiting: () => void = () => {};
-  const stopped = new Promise<'stopped'>((resolve) => {
-    stopWaiting = () => resolve('stopped');
+  const stopped = new Promise<typeof STOPPED>((resolve) => {
+    stopWaiting = () => resolve(STOPPED);
     controller.signal.addEventListener('abort', stopWaiting, { once: true });
   });
   // Once the controller has aborted: the caller's abort is final, a timeout can be retried.
@@ -212,7 +215,7 @@ async function attempt(
       });
       sent.catch(() => {}); // If we stop waiting, a later rejection mustn't go unhandled.
       const raced = await Promise.race([sent, stopped]);
-      if (raced === 'stopped') return whenStopped();
+      if (raced === STOPPED) return whenStopped();
       response = raced;
     } catch {
       if (controller.signal.aborted) return whenStopped();
@@ -242,7 +245,7 @@ async function attempt(
       return { outcome: 'retry', error, retryAfterMs };
     }
 
-    let text: string | 'stopped' | null;
+    let text: string | typeof STOPPED | null;
     try {
       const reading = response.text();
       reading.catch(() => {});
@@ -250,12 +253,12 @@ async function attempt(
     } catch {
       text = null;
     }
-    if (text === 'stopped' || text === null) {
+    if (text === STOPPED || text === null) {
       if (signal?.aborted) throw new UpAbortedError();
       // Other 4xx are never retried, even if their body couldn't be read.
       if (status >= 400) throw new UpRequestError(status, null, null);
       // The body timed out, or the connection dropped part way through it.
-      return text === 'stopped' ? whenStopped() : networkFailure();
+      return text === STOPPED ? whenStopped() : networkFailure();
     }
 
     if (status >= 400) {
