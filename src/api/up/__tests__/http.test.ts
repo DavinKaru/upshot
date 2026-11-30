@@ -526,6 +526,15 @@ describe('parseHttpDate', () => {
     expect(parseHttpDate('Monday, 06-Nov-76 08:49:37 GMT', NOW)).toBe(at('2076-11-06T08:49:37Z'));
   });
 
+  it('compares whole dates, not just years, for the 50-year rule', () => {
+    expect(parseHttpDate('Thursday, 30-Dec-76 00:00:00 GMT', NOW)).toBe(at('1976-12-30T00:00:00Z'));
+    expect(parseRetryAfter('Thursday, 30-Dec-76 00:00:00 GMT', NOW)).toBe(0);
+  });
+
+  it('refuses a 60th second, which a JavaScript date cannot hold', () => {
+    expect(parseHttpDate('Tue, 24 Nov 2026 00:00:60 GMT', NOW)).toBeNull();
+  });
+
   it.each([
     'Tue, 31 Feb 2026 00:00:00 GMT',
     'Tue, 24 Nov 2026 24:00:00 GMT',

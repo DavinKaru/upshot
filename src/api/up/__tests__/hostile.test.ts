@@ -1,6 +1,7 @@
 import { makeTransaction } from '@/test/fixtures';
 import {
   FAKE_TOKEN,
+  drain,
   everythingVisible,
   listBody,
   recordingSleep,
@@ -149,6 +150,38 @@ describe('a Retry-After too large to represent', () => {
     expect((error as UpRateLimitedError).message).toMatch(/very long time/);
     expect(fetch.calls).toHaveLength(1);
     expect(waits).toEqual([]);
+  });
+});
+
+describe('a next link with a raw non-ASCII character', () => {
+  it('is refused before any request, so it cannot respell a page to dodge the loop check', async () => {
+    const encoded = `${BASE}/transactions?filter%5Btag%5D=caf%C3%A9&page%5Bsize%5D=100`;
+    const raw = `${BASE}/transactions?filter%5Btag%5D=café&page%5Bsize%5D=100`;
+    expect(new URL(raw).href).toBe(new URL(encoded).href);
+    const fetch = scriptedFetch([{ body: listBody([tx(1)], raw) }]);
+    const client = createUpClient({ token: FAKE_TOKEN, fetch, sleep: recordingSleep().sleep });
+    const error = await caught(drain(client.transactions({ 'filter[tag]': 'café' })));
+    expect((error as UpUnexpectedResponseError).reason).toBe('unsafe-link');
+    expect(fetch.calls).toHaveLength(1);
+  });
+});
+
+describe('a status above 599', () => {
+  it('is an unexpected status, sent once and not retried', async () => {
+    const fetch = scriptedFetch([{ status: 600 }, { status: 600 }, { status: 600 }]);
+    const client = createUpClient({ token: FAKE_TOKEN, fetch, sleep: recordingSleep().sleep });
+    const error = (await caught(client.ping())) as UpUnexpectedResponseError;
+    expect(error.reason).toBe('unexpected-status');
+    expect(error.status).toBe(600);
+    expect(fetch.calls).toHaveLength(1);
+  });
+
+  it('is refused even when its body fails to arrive', async () => {
+    const fetch = scriptedFetch([{ status: 302, bodyError: new Error('reset') }]);
+    const client = createUpClient({ token: FAKE_TOKEN, fetch, sleep: recordingSleep().sleep });
+    const error = (await caught(client.ping())) as UpUnexpectedResponseError;
+    expect(error.reason).toBe('unexpected-status');
+    expect(fetch.calls).toHaveLength(1);
   });
 });
 

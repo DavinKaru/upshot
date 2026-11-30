@@ -115,16 +115,13 @@ export function parseHttpDate(value: string, now: number): number | null {
   // [day, month name, year, hours, minutes, seconds], as strings.
   let fields: string[];
   let match: RegExpExecArray | null;
+  let twoDigitYear = false;
   if ((match = IMF_FIXDATE.exec(value))) {
     fields = match.slice(1, 7);
   } else if ((match = RFC_850.exec(value))) {
     fields = match.slice(1, 7);
-    // A two-digit year more than 50 years ahead means the most recent past year ending in those
-    // digits (RFC 9110 §5.6.7).
-    const thisYear = new Date(now).getUTCFullYear();
-    let year = Math.floor(thisYear / 100) * 100 + Number(fields[2]);
-    if (year > thisYear + 50) year -= 100;
-    fields[2] = String(year);
+    twoDigitYear = true;
+    fields[2] = String(Math.floor(new Date(now).getUTCFullYear() / 100) * 100 + Number(fields[2]));
   } else if ((match = ASCTIME.exec(value))) {
     const [month, day, h, m, s, year] = match.slice(1, 7);
     fields = [day!, month!, year!, h!, m!, s!];
@@ -134,8 +131,16 @@ export function parseHttpDate(value: string, now: number): number | null {
   const [day, month, year, h, m, s] = fields as [string, string, string, string, string, string];
   const d = Number(day.trim());
   const [hh, mm, ss] = [h, m, s].map(Number) as [number, number, number];
-  if (hh > 23 || mm > 59 || ss > 60) return null;
-  const at = Date.UTC(Number(year), MONTHS.indexOf(month), d, hh, mm, ss);
+  if (hh > 23 || mm > 59 || ss > 59) return null;
+  const dateIn = (y: number) => Date.UTC(y, MONTHS.indexOf(month), d, hh, mm, ss);
+  let at = dateIn(Number(year));
+  if (twoDigitYear) {
+    // A two-digit year that puts the date more than 50 years ahead means the most recent past
+    // year ending in those digits (RFC 9110 §5.6.7). Compared as whole dates, not just years.
+    const fiftyYearsAhead = new Date(now);
+    fiftyYearsAhead.setUTCFullYear(fiftyYearsAhead.getUTCFullYear() + 50);
+    if (at > fiftyYearsAhead.getTime()) at = dateIn(Number(year) - 100);
+  }
   // Date.UTC rolls 31 Feb over into March; refuse dates that don't exist.
   return new Date(at).getUTCDate() === d ? at : null;
 }
@@ -238,11 +243,16 @@ async function attempt(
     ensureFromUp(finalUrl);
 
     if (status === 401) throw new UpUnauthorizedError();
-    if (status === 429 || status >= 500) {
+    if (status === 429 || (status >= 500 && status <= 599)) {
       const retryAfterMs = parseRetryAfter(readHeader(response, 'retry-after'), deps.now());
       const error =
         status === 429 ? new UpRateLimitedError(retryAfterMs) : new UpServerError(status);
       return { outcome: 'retry', error, retryAfterMs };
+    }
+
+    // 1xx, 3xx and anything past 599 are never expected: refuse them without reading the body.
+    if (status < 200 || (status >= 300 && status <= 399) || status > 599) {
+      throw new UpUnexpectedResponseError('unexpected-status', null, status);
     }
 
     let text: string | typeof STOPPED | null;
@@ -256,12 +266,12 @@ async function attempt(
     if (text === STOPPED || text === null) {
       if (signal?.aborted) throw new UpAbortedError();
       // Other 4xx are never retried, even if their body couldn't be read.
-      if (status >= 400) throw new UpRequestError(status, null, null);
+      if (status >= 400 && status <= 499) throw new UpRequestError(status, null, null);
       // The body timed out, or the connection dropped part way through it.
       return text === STOPPED ? whenStopped() : networkFailure();
     }
 
-    if (status >= 400) {
+    if (status >= 400 && status <= 499) {
       const first = firstUpError(text);
       throw new UpRequestError(
         status,
