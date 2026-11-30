@@ -79,7 +79,7 @@ parties.
 |---|---|---|
 | Token read from storage at rest (A2, A3) | The token is kept only in the iOS Keychain or Android Keystore, through `expo-secure-store`, with `requireAuthentication: true`, so every read needs Face ID or a fingerprint. On iOS this is `biometryCurrentSet`; on Android, a Keystore key that needs `BIOMETRIC_STRONG` authentication. | `src/security/tokenStore.ts` |
 | Token used on a locked phone (A2) | `WHEN_UNLOCKED_THIS_DEVICE_ONLY`: on iOS the item can't be read while the phone is locked | `tokenStore.ts` |
-| Token carried to another device (A6) | `WHEN_UNLOCKED_THIS_DEVICE_ONLY` keeps the iOS item out of backups and transfers. On Android, the `expo-secure-store` config plugin excludes its storage from Auto Backup (its `configureAndroidBackup` option, on by default). Android Keystore keys never leave the device anyway. | `tokenStore.ts`, `app.json` |
+| Token carried to another device (A6) | `WHEN_UNLOCKED_THIS_DEVICE_ONLY` keeps the iOS item out of backups and transfers. On Android, the `expo-secure-store` config plugin adds Auto Backup rules meant to exclude its storage (its `configureAndroidBackup` option, on by default). Those rules haven't been checked on a device, and they name the file `SecureStore` where Android's own examples include `.xml`, so they may not match. Either way, only ciphertext could be backed up: the Android Keystore key that decrypts it never leaves the device, and on a restored phone expo-secure-store drops entries it has no key for, so the token reads as not found. | `tokenStore.ts`, `app.json` |
 | A device without biometrics | Saving fails with `biometrics-unavailable`. The token is **never** stored without biometrics, and there's no fallback to weaker storage. | `tokenStore.ts` |
 | Biometrics change, for example a new fingerprint added by someone else (A1) | The OS invalidates the stored token. Upshot notices (a non-secret "token saved" marker is still there, but the token can't be read), deletes what's left and returns `needs-reconnect`. It never crashes, and never falls back to anything weaker. | `tokenStore.ts` |
 | Token sent to the wrong host (A4, A5, A9) | Before every request, the client checks the URL starts with `https://api.up.com.au/api/v1/` and contains no whitespace, control characters, backslashes, `#fragment` or dot segments (`.`, `..`, or their percent-encoded forms), so its path can't resolve outside `/api/v1/`. Account IDs of `.` or `..` are refused too. A `links.next` that fails this check is refused before any request is made. The client asks `fetch` not to follow redirects, and refuses any response that says it came from somewhere else. | `src/api/up/urls.ts`, `client.ts`, `http.ts` |
@@ -132,6 +132,8 @@ These are roadmap items. Until they're done, the risks they cover stay open.
   React Native's `fetch` may ignore that. If Up's API ever answered with a redirect to another host,
   the platform might send the request there, and Upshot would only refuse the response afterwards.
   Up's API doesn't redirect, so this needs an attacker who can already change Up's responses (A4).
+  Where `fetch` does refuse a redirect, it fails like a dropped connection, so the client retries
+  it and then reports a network error.
 - **iOS invalidation hasn't been seen on a real device.** The code expects an invalidated item to
   read as "not found", which is what expo-secure-store's iOS code returns for
   `errSecItemNotFound`. If iOS answers with a different error, such as `errSecAuthFailed`, Upshot
