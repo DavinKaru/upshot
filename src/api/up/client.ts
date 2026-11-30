@@ -130,6 +130,21 @@ function transactionQuery(filters: TransactionFilters = {}) {
   };
 }
 
+const UNRESERVED = /[A-Za-z0-9\-._~]/;
+
+/**
+ * Spells a URL one way, so the same request can't pass the loop check by being spelt
+ * differently: percent-escapes get upper-case hex (`%5b` → `%5B`), and escaped characters that
+ * never need escaping are decoded (`%41` → `A`), as RFC 3986 §6.2.2 allows. Reordered query
+ * parameters still look different; `maxPages` bounds that case.
+ */
+export function loopKey(url: string): string {
+  return url.replace(/%([0-9A-Fa-f]{2})/g, (_escape, hex: string) => {
+    const char = String.fromCharCode(parseInt(hex, 16));
+    return UNRESERVED.test(char) ? char : `%${hex.toUpperCase()}`;
+  });
+}
+
 /**
  * Yields each page of a list, following `links.next` until it's `null`.
  *
@@ -153,9 +168,10 @@ export async function* paginate<T>(
   while (url !== null) {
     if (signal?.aborted) throw new UpAbortedError();
     if (!isUpApiUrl(url)) throw new UpUnexpectedResponseError('unsafe-link');
-    if (visited.has(url)) throw new UpUnexpectedResponseError('pagination-loop');
+    const key = loopKey(url);
+    if (visited.has(key)) throw new UpUnexpectedResponseError('pagination-loop');
     if (visited.size >= maxPages) throw new UpUnexpectedResponseError('too-many-pages');
-    visited.add(url);
+    visited.add(key);
     const page: Page<T> = await fetchPage(url);
     yield page;
     url = page.next;
