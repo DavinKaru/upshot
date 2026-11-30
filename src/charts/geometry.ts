@@ -283,6 +283,8 @@ export interface BarChartGeometry {
   bars: BarSlot[];
   /** Screen y of zero. */
   zeroY: number;
+  /** Screen y of the bottom of the chart. Bars cut short by `floor` stop here. */
+  floorY: number;
   /** Screen y of `reference`, if one was given. */
   referenceY: number | null;
   /** Screen y of any value on the chart's scale. */
@@ -296,27 +298,37 @@ export interface BarChartOptions {
   include?: readonly number[];
   /** The share of each slot left as a gap between bars. */
   gap?: number;
+  /**
+   * The most of the chart's height, 0–1, that may go below zero when there's anything above it.
+   * A value further down than that runs off the bottom, so one very bad month can't squash the
+   * rest. Leave it out to always fit everything.
+   */
+  floor?: number;
 }
 
 /**
  * Lays out one bar per value across `width`, each in an equal slot. Bars grow up from zero for
  * positive values and down for negative ones, and the scale always includes zero, the reference
- * and anything in `include`.
+ * and anything in `include`, except for whatever `floor` cuts off below zero.
  */
 export function buildBarChart(
   values: readonly (number | null)[],
   width: number,
   height: number,
   insets: ChartInsets,
-  { reference = null, include = [], gap = 0.36 }: BarChartOptions = {},
+  { reference = null, include = [], gap = 0.36, floor }: BarChartOptions = {},
 ): BarChartGeometry {
   if (values.length === 0 || width <= 0 || height <= 0) {
-    return { bars: [], zeroY: height, referenceY: null, y: () => height };
+    return { bars: [], zeroY: height, floorY: height, referenceY: null, y: () => height };
   }
   const known = values.filter((v): v is number => v !== null).concat(include);
   if (reference !== null) known.push(reference);
   const max = Math.max(0, ...known);
-  const min = Math.min(0, ...known);
+  let min = Math.min(0, ...known);
+  if (floor !== undefined && max > 0 && floor > 0 && floor < 1) {
+    // Below zero may take up `floor` of the chart, and no more, though the reference stays on.
+    min = Math.min(Math.max(min, (-max * floor) / (1 - floor)), reference ?? 0);
+  }
   const span = max - min || 1;
   const y = scaleLinear()
     .domain([min < 0 ? min - span * 0.04 : 0, max + span * 0.04])
@@ -331,6 +343,7 @@ export function buildBarChart(
   return {
     bars,
     zeroY: y(0),
+    floorY: height - insets.bottom,
     referenceY: reference === null ? null : y(reference),
     y: (value: number) => y(value),
   };

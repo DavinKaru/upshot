@@ -228,6 +228,50 @@ describe('buildBarChart', () => {
     expect(chart.referenceY).toBeLessThan(chart.bars[1]?.y ?? 0);
   });
 
+  it('fits everything when no floor is set, however far below zero', () => {
+    const chart = buildBarChart([-1_026_800, 204_900], 300, 120, insets, { include: [767_600] });
+    expect(chart.bars[0]?.y).toBeLessThanOrEqual(chart.floorY);
+    // Most of the chart goes on the one bad month.
+    expect(chart.floorY - chart.zeroY).toBeGreaterThan(50);
+  });
+
+  it('cuts one very bad month off at the floor so the others keep their room', () => {
+    // A $10,268 shortfall in a year where about $7,676 comes in each month.
+    const chart = buildBarChart([-1_026_800, 204_900, -570_000], 300, 120, insets, {
+      include: [767_600, 767_600, 767_600],
+      reference: -52_800,
+      floor: 1 / 3,
+    });
+    const plot = chart.floorY - 10;
+    expect(chart.floorY).toBe(110);
+    expect((chart.floorY - chart.zeroY) / plot).toBeLessThan(0.36);
+    expect((chart.floorY - chart.zeroY) / plot).toBeGreaterThan(0.3);
+    expect(chart.bars[0]?.y).toBeGreaterThan(chart.floorY);
+    expect(chart.y(767_600)).toBeGreaterThanOrEqual(10);
+    expect(chart.referenceY).toBeGreaterThan(chart.zeroY);
+    expect(chart.referenceY).toBeLessThan(chart.floorY);
+  });
+
+  it('leaves the scale alone when nothing goes far enough below zero to need the floor', () => {
+    const options = { include: [767_600], reference: 100_000 };
+    const plain = buildBarChart([-84_400, 204_900], 300, 120, insets, options);
+    const floored = buildBarChart([-84_400, 204_900], 300, 120, insets, {
+      ...options,
+      floor: 1 / 3,
+    });
+    expect(floored.zeroY).toBeCloseTo(plain.zeroY);
+    expect(floored.bars[0]?.y).toBeCloseTo(plain.bars[0]?.y ?? 0);
+  });
+
+  it('keeps a far-off reference on the chart even past the floor', () => {
+    const chart = buildBarChart([-900, -800], 300, 120, insets, {
+      include: [100],
+      reference: -850,
+      floor: 1 / 3,
+    });
+    expect(chart.referenceY).toBeLessThanOrEqual(chart.floorY);
+  });
+
   it('stretches the scale to reach anything it must include', () => {
     const chart = buildBarChart([0.2, 0.3], 200, 120, insets, { include: [1] });
     expect(chart.y(1)).toBeGreaterThanOrEqual(10);
