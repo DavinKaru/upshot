@@ -9,14 +9,16 @@ import { UP_API_BASE_URL } from './types';
  */
 export const UP_API_PREFIX = `${UP_API_BASE_URL}/`;
 
-// Whitespace, control characters and backslashes: URL parsers strip or reinterpret these, so a
-// link containing one might not mean what the prefix check saw.
+// Everything but printable ASCII, and backslashes: URL parsers strip, encode or reinterpret
+// these, so a link containing one might not mean what the prefix check saw.
 function hasUnsafeCharacter(url: string): boolean {
   for (let i = 0; i < url.length; i++) {
     const code = url.charCodeAt(i);
-    // C0 controls and space, DEL and C1 controls, backslash, and the two Unicode line separators.
-    if (code <= 0x20 || (code >= 0x7f && code <= 0x9f) || code === 0x5c) return true;
-    if (code === 0x2028 || code === 0x2029) return true;
+    // Anything outside printable ASCII (controls, spaces, Unicode spaces and line separators,
+    // any non-ASCII character, which parsers would percent-encode) and backslash. Up's links
+    // are plain ASCII, so refusing the rest also means a page can't be respelt to dodge the
+    // loop check.
+    if (code <= 0x20 || code >= 0x7f || code === 0x5c) return true;
   }
   return false;
 }

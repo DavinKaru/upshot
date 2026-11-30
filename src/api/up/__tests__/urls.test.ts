@@ -113,6 +113,15 @@ describe('isUpApiUrl and paths that leave /api/v1/ or repeat a page', () => {
     expect(isUpApiUrl(url)).toBe(false);
   });
 
+  it.each(['\u00a0', '\u3000', '\ufeff', '\u202f', '\u2000', 'é'])(
+    'rejects the non-ASCII character %p, even in the query',
+    (char) => {
+      expect(
+        isUpApiUrl(`https://api.up.com.au/api/v1/transactions?filter%5Btag%5D=a${char}b`),
+      ).toBe(false);
+    },
+  );
+
   it('rejects a fragment, which fetch would drop', () => {
     expect(isUpApiUrl('https://api.up.com.au/api/v1/transactions#2')).toBe(false);
   });
