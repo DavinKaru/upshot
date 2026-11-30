@@ -91,13 +91,51 @@ export function parseRetryAfter(value: string | null, now: number): number | nul
     const seconds = Number(trimmed);
     return Number.isSafeInteger(seconds) ? seconds * 1000 : null;
   }
-  // HTTP dates always name a weekday and end in "GMT", for example
-  // "Wed, 21 Oct 2026 07:28:00 GMT". Requiring that keeps out strings like "1.5" or "-3",
-  // which some engines' Date.parse would read as years.
-  if (!/^[A-Za-z]{3}, .+ GMT$/.test(trimmed)) return null;
-  const at = Date.parse(trimmed);
-  if (Number.isNaN(at)) return null;
-  return Math.max(0, at - now);
+  const at = parseHttpDate(trimmed, now);
+  return at === null ? null : Math.max(0, at - now);
+}
+
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const MONTH = MONTHS.join('|');
+const DAY = 'Mon|Tue|Wed|Thu|Fri|Sat|Sun';
+const LONG_DAY = 'Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday';
+const TIME = '(\\d{2}):(\\d{2}):(\\d{2})';
+// RFC 9110 §5.6.7: recipients must accept all three formats.
+const IMF_FIXDATE = new RegExp(`^(?:${DAY}), (\\d{2}) (${MONTH}) (\\d{4}) ${TIME} GMT$`);
+const RFC_850 = new RegExp(`^(?:${LONG_DAY}), (\\d{2})-(${MONTH})-(\\d{2}) ${TIME} GMT$`);
+const ASCTIME = new RegExp(`^(?:${DAY}) (${MONTH}) ([ \\d]\\d) ${TIME} (\\d{4})$`);
+
+/**
+ * Parses an HTTP date into milliseconds since the epoch, or `null`. Done by hand rather than with
+ * `Date.parse`, whose accepted formats vary between JavaScript engines (Hermes included).
+ */
+export function parseHttpDate(value: string, now: number): number | null {
+  // [day, month name, year, hours, minutes, seconds], as strings.
+  let fields: string[];
+  let match: RegExpExecArray | null;
+  if ((match = IMF_FIXDATE.exec(value))) {
+    fields = match.slice(1, 7);
+  } else if ((match = RFC_850.exec(value))) {
+    fields = match.slice(1, 7);
+    // A two-digit year more than 50 years ahead means the most recent past year ending in those
+    // digits (RFC 9110 §5.6.7).
+    const thisYear = new Date(now).getUTCFullYear();
+    let year = Math.floor(thisYear / 100) * 100 + Number(fields[2]);
+    if (year > thisYear + 50) year -= 100;
+    fields[2] = String(year);
+  } else if ((match = ASCTIME.exec(value))) {
+    const [month, day, h, m, s, year] = match.slice(1, 7);
+    fields = [day!, month!, year!, h!, m!, s!];
+  } else {
+    return null;
+  }
+  const [day, month, year, h, m, s] = fields as [string, string, string, string, string, string];
+  const d = Number(day.trim());
+  const [hh, mm, ss] = [h, m, s].map(Number) as [number, number, number];
+  if (hh > 23 || mm > 59 || ss > 60) return null;
+  const at = Date.UTC(Number(year), MONTHS.indexOf(month), d, hh, mm, ss);
+  // Date.UTC rolls 31 Feb over into March; refuse dates that don't exist.
+  return new Date(at).getUTCDate() === d ? at : null;
 }
 
 /** Exponential backoff with "equal jitter": half the delay is fixed, half is random. */
@@ -266,7 +304,10 @@ export async function getJson(
   signal?: AbortSignal,
 ): Promise<unknown> {
   if (!isUpApiUrl(url)) throw new UpUnexpectedResponseError('unsafe-link');
-  const maxAttempts = Math.max(1, Math.floor(deps.retry.maxAttempts));
+  // Bad limits fail safe: one try, and no waiting on Retry-After. (The client validates them.)
+  const { maxAttempts: tries, maxRetryAfterMs: longestWait } = deps.retry;
+  const maxAttempts = Number.isInteger(tries) && tries >= 1 ? tries : 1;
+  const maxRetryAfterMs = Number.isFinite(longestWait) ? longestWait : 0;
 
   for (let tryNumber = 1; ; tryNumber++) {
     if (signal?.aborted) throw new UpAbortedError();
@@ -274,7 +315,7 @@ export async function getJson(
     if (result.outcome === 'done') return result.body;
 
     const { error, retryAfterMs } = result;
-    if (retryAfterMs !== null && retryAfterMs > deps.retry.maxRetryAfterMs) throw error;
+    if (retryAfterMs !== null && retryAfterMs > maxRetryAfterMs) throw error;
     if (tryNumber >= maxAttempts) throw error;
     const wait = retryAfterMs ?? backoffDelay(tryNumber - 1, deps.retry, deps.random);
     await deps.sleep(wait, signal);

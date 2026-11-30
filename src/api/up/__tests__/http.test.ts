@@ -21,6 +21,7 @@ import {
   abortableSleep,
   backoffDelay,
   getJson,
+  parseHttpDate,
   parseRetryAfter,
   type FetchLike,
   type HttpDeps,
@@ -507,5 +508,63 @@ describe('getJson', () => {
       await getJson(URL, FAKE_TOKEN, deps);
       expect(waits).toEqual([250]);
     });
+  });
+});
+
+describe('parseHttpDate', () => {
+  const at = (iso: string) => Date.parse(iso);
+
+  it('reads all three HTTP-date formats (RFC 9110)', () => {
+    expect(parseHttpDate('Tue, 24 Nov 2026 00:00:30 GMT', NOW)).toBe(at('2026-11-24T00:00:30Z'));
+    expect(parseHttpDate('Tuesday, 24-Nov-26 00:00:30 GMT', NOW)).toBe(at('2026-11-24T00:00:30Z'));
+    expect(parseHttpDate('Tue Nov 24 00:00:30 2026', NOW)).toBe(at('2026-11-24T00:00:30Z'));
+    expect(parseHttpDate('Sun Nov  6 08:49:37 2026', NOW)).toBe(at('2026-11-06T08:49:37Z'));
+  });
+
+  it('reads a two-digit year more than 50 years ahead as last century', () => {
+    expect(parseHttpDate('Sunday, 06-Nov-94 08:49:37 GMT', NOW)).toBe(at('1994-11-06T08:49:37Z'));
+    expect(parseHttpDate('Monday, 06-Nov-76 08:49:37 GMT', NOW)).toBe(at('2076-11-06T08:49:37Z'));
+  });
+
+  it.each([
+    'Tue, 31 Feb 2026 00:00:00 GMT',
+    'Tue, 24 Nov 2026 24:00:00 GMT',
+    'Tue, 24 Nov 2026 00:60:00 GMT',
+    'Tue, 24 Foo 2026 00:00:00 GMT',
+    'Tue, 24 Nov 2026 00:00:00 UTC',
+    'tue, 24 nov 2026 00:00:00 GMT',
+    '2026-11-24T00:00:30Z',
+    '',
+  ])('refuses %p', (value) => {
+    expect(parseHttpDate(value, NOW)).toBeNull();
+  });
+
+  it('is used for Retry-After in every format', async () => {
+    const fetch = scriptedFetch([
+      { status: 429, headers: { 'Retry-After': 'Monday, 23-Nov-26 01:00:30 GMT' } },
+      { status: 429, headers: { 'Retry-After': 'Mon Nov 23 01:00:05 2026' } },
+      { body: PING },
+    ]);
+    const { deps, waits } = setup(fetch);
+    await getJson(URL, FAKE_TOKEN, deps);
+    expect(waits).toEqual([30_000, 5_000]);
+  });
+});
+
+describe('getJson with bad limits', () => {
+  it('tries once when maxAttempts is not a whole number', async () => {
+    const fetch = scriptedFetch([{ status: 503 }]);
+    const { deps } = setup(fetch, { retry: { ...DEFAULT_RETRY, maxAttempts: NaN } });
+    await expect(getJson(URL, FAKE_TOKEN, deps)).rejects.toBeInstanceOf(UpServerError);
+    expect(fetch.calls).toHaveLength(1);
+  });
+
+  it('waits for no Retry-After when maxRetryAfterMs is not a number', async () => {
+    const fetch = scriptedFetch([{ status: 429, headers: { 'Retry-After': '5' } }]);
+    const { deps, waits } = setup(fetch, {
+      retry: { ...DEFAULT_RETRY, maxRetryAfterMs: undefined as unknown as number },
+    });
+    await expect(getJson(URL, FAKE_TOKEN, deps)).rejects.toBeInstanceOf(UpRateLimitedError);
+    expect(waits).toEqual([]);
   });
 });
