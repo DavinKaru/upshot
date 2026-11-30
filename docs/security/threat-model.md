@@ -83,7 +83,7 @@ parties.
 | A device without biometrics | Saving fails with `biometrics-unavailable`. The token is **never** stored without biometrics, and there's no fallback to weaker storage. | `tokenStore.ts` |
 | Biometrics change, for example a new fingerprint added by someone else (A1) | The OS invalidates the stored token. Upshot notices (a non-secret "token saved" marker is still there, but the token can't be read), deletes what's left and returns `needs-reconnect`. It never crashes, and never falls back to anything weaker. | `tokenStore.ts` |
 | Token sent to the wrong host (A4, A5, A9) | Before every request, the client checks the URL starts with `https://api.up.com.au/api/v1/` and contains no whitespace, control characters, backslashes, `#fragment` or dot segments (`.`, `..`, or their percent-encoded forms), so its path can't resolve outside `/api/v1/`. Account IDs of `.` or `..` are refused too. A `links.next` that fails this check is refused before any request is made. The client asks `fetch` not to follow redirects, and refuses any response that says it came from somewhere else. | `src/api/up/urls.ts`, `client.ts`, `http.ts` |
-| Pagination that never ends (A5) | The client stops with an error on a repeated `next` link, and after 10,000 pages. It stops by throwing, so a partial list can never pass for a complete one. | `client.ts` |
+| Pagination that never ends (A5) | The client stops with an error on a repeated `next` link, including one spelt differently with percent-escapes (`%5b` for `%5B`, `%41` for `A`), and after 10,000 pages. It stops by throwing, so a partial list can never pass for a complete one. | `client.ts` |
 | Token leaking into errors or logs (A5, A7) | No error the client throws contains the token: messages are fixed text; anything from Up (an error's title or detail) has the token removed, in plain and percent-encoded form, and is shortened; errors from `fetch` are dropped rather than attached, because they can carry the request and its headers. The token lives only in a closure, not as a property of the client, so logging the client shows nothing. Token storage returns fixed reasons and never passes on native error text. Unit tests and property-based tests check all of this against hostile input. | `src/api/up/errors.ts`, `http.ts`, `client.ts` |
 | Personal data leaking into errors (A7) | Errors about a malformed response name the field that was wrong, never its value | `src/api/up/validate.ts` |
 | Hammering Up, or being stalled by it (A5) | Each attempt has a 15-second timeout, covering the body as well as the response. Retries are capped at 4 attempts. `Retry-After` is honoured in all three HTTP date formats as well as seconds, and a wait of more than 60 seconds is reported rather than waited out. Options that would switch a limit off (`undefined` falls back to the default; `NaN`, `Infinity` or out-of-range values are refused when the client is created) can't. | `http.ts`, `client.ts` |
@@ -146,6 +146,12 @@ These are roadmap items. Until they're done, the risks they cover stay open.
 - **Cancelling the biometric prompt while saving removes the old token.** Saving deletes any
   previous token first, which is needed for an invalidated iOS item, so a cancelled save leaves the
   user disconnected. Up only allows one live token, so the old one is normally no use by then anyway.
+- **The timeout is per attempt, not per call.** With the defaults, one call can take a few minutes
+  in the worst case: 4 attempts of up to 15 seconds each, plus backoff, plus up to three
+  `Retry-After` waits of up to 60 seconds. A caller that needs an overall deadline should pass an
+  `AbortSignal`.
+- **Reordered query parameters defeat the loop check.** A server that kept reordering the same
+  page's query string would be stopped by the 10,000-page limit, not the loop check.
 - **Up's rate limits aren't published.** The retry limits are guesses, and may need tuning once real
   traffic is seen.
 - **The planned protections above aren't built yet.** Until they are, someone holding an unlocked
