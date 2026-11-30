@@ -1,0 +1,228 @@
+import { UpAbortedError, UpUnexpectedResponseError } from './errors';
+import {
+  DEFAULT_RETRY,
+  DEFAULT_TIMEOUT_MS,
+  abortableSleep,
+  getJson,
+  type FetchLike,
+  type HttpDeps,
+  type RetryOptions,
+} from './http';
+import type {
+  AccountResource,
+  CategoryResource,
+  ListAccountsParams,
+  ListTransactionsParams,
+  PingResponse,
+  TransactionResource,
+} from './types';
+import { assertValidToken, buildUpUrl, isUpApiUrl, pathSegment } from './urls';
+import {
+  isAccount,
+  isTransaction,
+  parseCategories,
+  parsePage,
+  parsePing,
+  type Page,
+} from './validate';
+
+export interface UpClientOptions {
+  /** The user's Up personal access token. */
+  token: string;
+  /** Defaults to the global `fetch`. Tests pass a fake. */
+  fetch?: FetchLike;
+  /** Per try, covering both the response and reading its body. */
+  timeoutMs?: number;
+  retry?: Partial<RetryOptions>;
+  /** Most pages one list will follow before giving up. */
+  maxPages?: number;
+  /** For tests. */
+  sleep?: HttpDeps['sleep'];
+  random?: HttpDeps['random'];
+  now?: HttpDeps['now'];
+}
+
+export interface CallOptions {
+  signal?: AbortSignal;
+}
+
+/** Up allows at most 100 records a page. */
+export const MAX_PAGE_SIZE = 100;
+export const DEFAULT_MAX_PAGES = 10_000;
+
+export type TransactionFilters = Omit<
+  ListTransactionsParams,
+  'filter[since]' | 'filter[until]' | 'page[size]'
+> & {
+  /** Only transactions at or after this time. */
+  since?: Date | string;
+  /** Only transactions before this time. */
+  until?: Date | string;
+  /** 1 to 100. Defaults to 100, the fewest requests. */
+  pageSize?: number;
+};
+
+export interface AccountFilters {
+  accountType?: ListAccountsParams['filter[accountType]'];
+  ownershipType?: ListAccountsParams['filter[ownershipType]'];
+  /** 1 to 100. Defaults to 100. */
+  pageSize?: number;
+}
+
+export interface UpClient {
+  /** Checks the token works. Throws `UpUnauthorizedError` if it doesn't. */
+  ping(options?: CallOptions): Promise<PingResponse>;
+  /** Every account, following pagination. */
+  accounts(filters?: AccountFilters, options?: CallOptions): AsyncGenerator<AccountResource>;
+  /** Every transaction across all accounts, newest first, following pagination. */
+  transactions(
+    filters?: TransactionFilters,
+    options?: CallOptions,
+  ): AsyncGenerator<TransactionResource>;
+  /** Every transaction in one account, newest first, following pagination. */
+  accountTransactions(
+    accountId: string,
+    filters?: TransactionFilters,
+    options?: CallOptions,
+  ): AsyncGenerator<TransactionResource>;
+  /** Every category. Up doesn't paginate this list. */
+  categories(options?: CallOptions & { parentId?: string }): Promise<CategoryResource[]>;
+}
+
+const RFC_3339 = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?(Z|[+-]\d{2}:\d{2})$/;
+
+/** Formats a filter date as RFC 3339. A `Date` becomes UTC, so the device's time zone can't change it. */
+export function toRfc3339(value: Date | string, name: string): string {
+  if (value instanceof Date) {
+    if (Number.isNaN(value.getTime())) throw new RangeError(`${name} is an invalid date.`);
+    return value.toISOString();
+  }
+  if (typeof value !== 'string' || !RFC_3339.test(value) || Number.isNaN(Date.parse(value))) {
+    throw new RangeError(
+      `${name} must be an RFC 3339 date-time, such as 2026-11-01T00:00:00+11:00.`,
+    );
+  }
+  return value;
+}
+
+function pageSize(value: number | undefined): number {
+  const size = value ?? MAX_PAGE_SIZE;
+  if (!Number.isInteger(size) || size < 1 || size > MAX_PAGE_SIZE) {
+    throw new RangeError(`pageSize must be a whole number from 1 to ${MAX_PAGE_SIZE}.`);
+  }
+  return size;
+}
+
+const STATUSES = new Set(['HELD', 'SETTLED']);
+
+function transactionQuery(filters: TransactionFilters = {}) {
+  const status = filters['filter[status]'];
+  if (status !== undefined && !STATUSES.has(status)) {
+    throw new RangeError('filter[status] must be HELD or SETTLED.');
+  }
+  return {
+    'page[size]': pageSize(filters.pageSize),
+    'filter[status]': status,
+    'filter[since]': filters.since === undefined ? undefined : toRfc3339(filters.since, 'since'),
+    'filter[until]': filters.until === undefined ? undefined : toRfc3339(filters.until, 'until'),
+    'filter[category]': filters['filter[category]'],
+    'filter[tag]': filters['filter[tag]'],
+  };
+}
+
+/**
+ * Yields each page of a list, following `links.next` until it's `null`.
+ *
+ * - Refuses (throws `UpUnexpectedResponseError` with reason `unsafe-link`) any `next` that isn't
+ *   `https://api.up.com.au/api/v1/…`, before requesting it, so a tampered link can never get the
+ *   token sent anywhere else.
+ * - Stops with reason `pagination-loop` on a link it has already visited, and with
+ *   `too-many-pages` after `maxPages`, so a misbehaving server can't keep it going forever.
+ *
+ * Both stop by throwing rather than quietly ending, so a caller can never mistake a partial list
+ * for a complete one.
+ */
+export async function* paginate<T>(
+  firstUrl: string,
+  fetchPage: (url: string) => Promise<Page<T>>,
+  maxPages: number = DEFAULT_MAX_PAGES,
+  signal?: AbortSignal,
+): AsyncGenerator<Page<T>> {
+  const visited = new Set<string>();
+  let url: string | null = firstUrl;
+  while (url !== null) {
+    if (signal?.aborted) throw new UpAbortedError();
+    if (!isUpApiUrl(url)) throw new UpUnexpectedResponseError('unsafe-link');
+    if (visited.has(url)) throw new UpUnexpectedResponseError('pagination-loop');
+    if (visited.size >= maxPages) throw new UpUnexpectedResponseError('too-many-pages');
+    visited.add(url);
+    const page: Page<T> = await fetchPage(url);
+    yield page;
+    url = page.next;
+  }
+}
+
+export function createUpClient(options: UpClientOptions): UpClient {
+  // The token lives only in this closure: it isn't a property of the client, so logging or
+  // serialising the client can't reveal it.
+  const { token } = options;
+  assertValidToken(token);
+
+  const globalFetch = globalThis.fetch as unknown as FetchLike | undefined;
+  const fetchImpl = options.fetch ?? globalFetch;
+  if (typeof fetchImpl !== 'function') throw new TypeError('No fetch implementation available.');
+  const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  if (!(timeoutMs > 0)) throw new RangeError('timeoutMs must be positive.');
+  const maxPages = options.maxPages ?? DEFAULT_MAX_PAGES;
+
+  const deps: HttpDeps = {
+    fetch: fetchImpl,
+    sleep: options.sleep ?? abortableSleep,
+    random: options.random ?? Math.random,
+    now: options.now ?? Date.now,
+    timeoutMs,
+    retry: { ...DEFAULT_RETRY, ...options.retry },
+  };
+
+  const get = (url: string, signal?: AbortSignal) => getJson(url, token, deps, signal);
+
+  async function* items<T>(
+    firstUrl: string,
+    item: (value: unknown) => value is T,
+    signal?: AbortSignal,
+  ): AsyncGenerator<T> {
+    const fetchPage = async (url: string) => parsePage(await get(url, signal), item);
+    for await (const page of paginate(firstUrl, fetchPage, maxPages, signal)) {
+      yield* page.data;
+    }
+  }
+
+  return {
+    async ping({ signal } = {}) {
+      return parsePing(await get(buildUpUrl('/util/ping'), signal));
+    },
+
+    accounts(filters = {}, { signal } = {}) {
+      const url = buildUpUrl('/accounts', {
+        'page[size]': pageSize(filters.pageSize),
+        'filter[accountType]': filters.accountType,
+        'filter[ownershipType]': filters.ownershipType,
+      });
+      return items(url, isAccount, signal);
+    },
+
+    transactions(filters, { signal } = {}) {
+      return items(buildUpUrl('/transactions', transactionQuery(filters)), isTransaction, signal);
+    },
+
+    accountTransactions(accountId, filters, { signal } = {}) {
+      const path = `/accounts/${pathSegment(accountId, 'accountId')}/transactions`;
+      return items(buildUpUrl(path, transactionQuery(filters)), isTransaction, signal);
+    },
+
+    async categories({ signal, parentId } = {}) {
+      const url = buildUpUrl('/categories', { 'filter[parent]': parentId });
+      return parseCategories(await get(url, signal)).data;
+    },
+  };
+}
