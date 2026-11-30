@@ -1,3 +1,4 @@
+import { isRfc3339 } from './dates';
 import { UpUnexpectedResponseError } from './errors';
 import type {
   AccountResource,
@@ -57,9 +58,15 @@ export const isAccount: Check<AccountResource> = (value): value is AccountResour
   if (!isString(a.accountType)) fail('An account has no accountType.');
   if (!isString(a.ownershipType)) fail('An account has no ownershipType.');
   if (!isMoney(a.balance)) fail('An account has no valid balance.');
-  if (!isString(a.createdAt)) fail('An account has no createdAt.');
+  if (!isRfc3339(a.createdAt)) fail('An account has no valid createdAt.');
   return true;
 };
+
+/** A to-one relationship that Up always includes, whose `data` may be null. */
+function hasOptionalLink(rel: Record<string, unknown>, name: string, type: string): boolean {
+  const link = rel[name];
+  return isObject(link) && (link.data === null || isIdentifier(link.data, type));
+}
 
 export const isTransaction: Check<TransactionResource> = (value): value is TransactionResource => {
   const r = resource(value, 'transactions');
@@ -67,17 +74,23 @@ export const isTransaction: Check<TransactionResource> = (value): value is Trans
   if (!isString(a.status)) fail('A transaction has no status.');
   if (!isString(a.description)) fail('A transaction has no description.');
   if (!isMoney(a.amount)) fail('A transaction has no valid amount.');
-  if (!isString(a.createdAt)) fail('A transaction has no createdAt.');
-  if (!isNullableString(a.settledAt)) fail('A transaction has an invalid settledAt.');
+  // Charts turn these into dates, so they must be real date-times, not just strings.
+  if (!isRfc3339(a.createdAt)) fail('A transaction has no valid createdAt.');
+  if (a.settledAt !== null && !isRfc3339(a.settledAt)) {
+    fail('A transaction has an invalid settledAt.');
+  }
+  if (!isNullableString(a.transactionType)) fail('A transaction has an invalid transactionType.');
   const rel = r.relationships;
   if (!isObject(rel) || !isObject(rel.account) || !isIdentifier(rel.account.data, 'accounts')) {
     fail('A transaction has no account relationship.');
   }
-  for (const name of ['category', 'parentCategory'] as const) {
-    const link = rel[name];
-    if (link === undefined) continue;
-    if (!isObject(link) || (link.data !== null && !isIdentifier(link.data, 'categories'))) {
-      fail(`A transaction has an invalid ${name} relationship.`);
+  // Up's reference marks all three as required, and insights read each one's `data`.
+  if (!hasOptionalLink(rel, 'transferAccount', 'accounts')) {
+    fail('A transaction has no valid transferAccount relationship.');
+  }
+  for (const name of ['category', 'parentCategory']) {
+    if (!hasOptionalLink(rel, name, 'categories')) {
+      fail(`A transaction has no valid ${name} relationship.`);
     }
   }
   return true;

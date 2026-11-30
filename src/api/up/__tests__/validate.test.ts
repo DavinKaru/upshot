@@ -1,3 +1,5 @@
+import { generateDemoData } from '@/demo/generate';
+import { spendingByCategory } from '@/insights/spendingByCategory';
 import { makeAccount, makeTransaction } from '@/test/fixtures';
 import { listBody } from '@/test/upFakes';
 
@@ -66,6 +68,7 @@ describe('isAccount', () => {
     ['fractional cents', (a: any) => (a.attributes.balance.valueInBaseUnits = 1.5)],
     ['string cents', (a: any) => (a.attributes.balance.valueInBaseUnits = '100')],
     ['no createdAt', (a: any) => delete a.attributes.createdAt],
+    ['a createdAt that is not a date', (a: any) => (a.attributes.createdAt = 'yesterday')],
   ])('rejects an account with %s', (_label, change) => {
     expect(problemOf(() => isAccount(broken(makeAccount('acc-1', 0), change)))).not.toBe('');
   });
@@ -116,8 +119,43 @@ describe('isTransaction', () => {
     ['an account of the wrong type', (t: any) => (t.relationships.account.data.type = 'tags')],
     ['a broken category', (t: any) => (t.relationships.category = { data: { id: 'x' } })],
     ['a non-object parentCategory', (t: any) => (t.relationships.parentCategory = 'x')],
+    ['no category', (t: any) => delete t.relationships.category],
+    ['no parentCategory', (t: any) => delete t.relationships.parentCategory],
+    ['no transferAccount', (t: any) => delete t.relationships.transferAccount],
+    ['a string transferAccount', (t: any) => (t.relationships.transferAccount = { data: 'x' })],
+    [
+      'a transferAccount of the wrong type',
+      (t: any) => (t.relationships.transferAccount = { data: { type: 'tags', id: 'x' } }),
+    ],
+    ['a createdAt that is not a date', (t: any) => (t.attributes.createdAt = 'made-up')],
+    ['an impossible createdAt', (t: any) => (t.attributes.createdAt = '2026-02-31T00:00:00Z')],
+    ['a settledAt that is not a date', (t: any) => (t.attributes.settledAt = 'soon')],
+    ['a numeric transactionType', (t: any) => (t.attributes.transactionType = 3)],
   ])('rejects a transaction with %s', (_label, change) => {
     expect(problemOf(() => isTransaction(broken(transaction(), change)))).not.toBe('');
+  });
+});
+
+describe('what the insights rely on', () => {
+  it('a transaction the validator accepts never makes the insights throw', () => {
+    // Before the validator required these, a transaction without them reached insights and
+    // threw a TypeError there.
+    const missing = broken(transaction(), (t) => {
+      delete t.relationships.transferAccount;
+      delete t.relationships.category;
+      delete t.relationships.parentCategory;
+    });
+    expect(() =>
+      spendingByCategory([missing as never], [], new Date(Date.UTC(2026, 10, 2))),
+    ).toThrow(TypeError);
+    problemOf(() => isTransaction(missing));
+  });
+
+  it('accepts every account and transaction in the demo data', () => {
+    const demo = generateDemoData({ now: new Date(Date.UTC(2026, 10, 23)) });
+    for (const account of demo.accounts) expect(isAccount(account)).toBe(true);
+    for (const t of demo.transactions) expect(isTransaction(t)).toBe(true);
+    expect(demo.transactions.length).toBeGreaterThan(100);
   });
 });
 
