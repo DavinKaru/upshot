@@ -442,6 +442,17 @@ describe('native failures in odd shapes', () => {
     await expect(tokens.load()).resolves.toEqual({ status: 'failed', reason: 'storage-error' });
   });
 
+  it('load and save return results when an error’s message is not a string', async () => {
+    const odd = () =>
+      Object.assign(new Error('placeholder'), { message: Symbol('native') as unknown as string });
+    const { tokens, state } = setup();
+    await tokens.save(FAKE_TOKEN);
+    state.failNext.get = [NO_FAILURE, odd()];
+    await expect(tokens.load()).resolves.toEqual({ status: 'failed', reason: 'storage-error' });
+    state.failNext.set = [odd()];
+    await expect(tokens.save(FAKE_TOKEN)).resolves.toEqual({ ok: false, reason: 'storage-error' });
+  });
+
   it('clear returns a result when a delete throws synchronously, and still deletes the rest', async () => {
     const { tokens, store, has } = setup();
     await tokens.save(FAKE_TOKEN);

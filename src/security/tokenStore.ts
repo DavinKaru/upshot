@@ -92,9 +92,11 @@ export interface TokenStore {
 export function classifyError(error: unknown): FailureReason | 'invalidated' {
   let message: string;
   try {
-    message = error instanceof Error ? error.message : String(error);
+    const raw: unknown = error instanceof Error ? error.message : error;
+    // String() of a symbol or of an object with no prototype, or a throwing toString, throws.
+    message = typeof raw === 'string' ? raw : String(raw);
   } catch {
-    message = ''; // For example an object with no prototype, which String() can't convert.
+    message = '';
   }
   if (/permanently invalidated|KeyPermanentlyInvalidated/i.test(message)) return 'invalidated';
   if (/cancel/i.test(message)) return 'cancelled';
