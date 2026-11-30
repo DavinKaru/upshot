@@ -148,7 +148,7 @@ export function createTokenStore(store: SecureStoreLike = SecureStore): TokenSto
     return (await store.getItemAsync(MARKER_KEY, markerOptions)) !== null;
   }
 
-  return {
+  const operations: TokenStore = {
     async save(token, prompt) {
       try {
         assertValidToken(token);
@@ -246,7 +246,27 @@ export function createTokenStore(store: SecureStoreLike = SecureStore): TokenSto
       }
     },
   };
+
+  // One operation at a time. Each is several native calls, and interleaving them breaks things:
+  // a `load()` that reads between `save()` deleting the old token and writing the new one would
+  // take the gap for an invalidated token and clear the new one.
+  let queue: Promise<unknown> = Promise.resolve();
+  function serial<T>(operation: () => Promise<T>): Promise<T> {
+    const result = queue.then(operation, operation);
+    queue = result.catch(() => {});
+    return result;
+  }
+
+  return {
+    save: (token, prompt) => serial(() => operations.save(token, prompt)),
+    load: (prompt) => serial(() => operations.load(prompt)),
+    clear: () => serial(() => operations.clear()),
+    has: () => serial(() => operations.has()),
+  };
 }
 
-/** The app's token store, backed by expo-secure-store. */
+/**
+ * The app's token store, backed by expo-secure-store. Use this one everywhere: operations are
+ * queued per store, so two stores over the same keys could still interleave.
+ */
 export const tokenStore = createTokenStore();

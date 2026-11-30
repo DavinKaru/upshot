@@ -418,3 +418,46 @@ describe('tokenStore', () => {
     expect(typeof tokenStore.has).toBe('function');
   });
 });
+
+describe('operations at the same time', () => {
+  const SECOND = `${FAKE_TOKEN}SECOND`;
+
+  it('a load running alongside a save does not undo the save', async () => {
+    const { tokens } = setup();
+    await tokens.save(FAKE_TOKEN);
+    const [saved, loaded] = await Promise.all([tokens.save(SECOND), tokens.load()]);
+    expect(saved).toEqual({ ok: true });
+    expect(loaded).toEqual({ status: 'found', token: SECOND });
+    await expect(tokens.load()).resolves.toEqual({ status: 'found', token: SECOND });
+  });
+
+  it('runs operations one at a time, in the order they were called', async () => {
+    const { tokens, store } = setup();
+    await Promise.all([tokens.save(FAKE_TOKEN), tokens.has(), tokens.clear(), tokens.load()]);
+    expect(store.calls).toEqual([
+      // save
+      `delete ${TOKEN_SERVICE}/${TOKEN_KEY}`,
+      `delete ${MARKER_SERVICE}/${MARKER_KEY}`,
+      `set ${TOKEN_SERVICE}/${TOKEN_KEY}`,
+      `set ${MARKER_SERVICE}/${MARKER_KEY}`,
+      // has
+      `get ${MARKER_SERVICE}/${MARKER_KEY}`,
+      // clear
+      `delete ${TOKEN_SERVICE}/${TOKEN_KEY}`,
+      `delete ${MARKER_SERVICE}/${MARKER_KEY}`,
+      // load
+      `get ${MARKER_SERVICE}/${MARKER_KEY}`,
+      `get ${TOKEN_SERVICE}/${TOKEN_KEY}`,
+    ]);
+  });
+
+  it('keeps going after an operation throws unexpectedly', async () => {
+    const { tokens, store } = setup();
+    (store.isAvailableAsync as jest.Mock).mockImplementationOnce(() => {
+      throw new Error('synchronous native failure');
+    });
+    const [first, second] = await Promise.all([tokens.has(), tokens.save(FAKE_TOKEN)]);
+    expect(first).toBe(false);
+    expect(second).toEqual({ ok: true });
+  });
+});
