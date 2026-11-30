@@ -261,7 +261,7 @@ describe('properties', () => {
       fc.property(fc.string(), fc.integer({ min: 0, max: 4_102_444_800_000 }), (value, now) => {
         const ms = parseRetryAfter(value, now);
         if (ms !== null) {
-          expect(Number.isFinite(ms)).toBe(true);
+          expect(Number.isNaN(ms)).toBe(false);
           expect(ms).toBeGreaterThanOrEqual(0);
         }
       }),

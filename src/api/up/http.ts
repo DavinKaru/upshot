@@ -82,14 +82,16 @@ export function abortableSleep(ms: number, signal?: AbortSignal): Promise<void> 
 
 /**
  * Reads a `Retry-After` header: either whole seconds or an HTTP date. Returns milliseconds to
- * wait (0 for a date in the past), or `null` when the header is missing or unreadable.
+ * wait (0 for a date in the past, `Infinity` for a number of seconds too big to represent), or
+ * `null` when the header is missing or unreadable.
  */
 export function parseRetryAfter(value: string | null, now: number): number | null {
   if (value === null) return null;
   const trimmed = value.trim();
   if (/^\d+$/.test(trimmed)) {
     const seconds = Number(trimmed);
-    return Number.isSafeInteger(seconds) ? seconds * 1000 : null;
+    // Far too long to wait, but clearly a request to wait: report it rather than ignore it.
+    return Number.isSafeInteger(seconds) ? seconds * 1000 : Infinity;
   }
   const at = parseHttpDate(trimmed, now);
   return at === null ? null : Math.max(0, at - now);
@@ -148,8 +150,8 @@ export function backoffDelay(retryIndex: number, retry: RetryOptions, random: ()
  * Some platforms follow redirects even when asked not to. If the response says it came from
  * anywhere other than Up, refuse it. (By then the request has been sent; see the threat model.)
  */
-function ensureFromUp(response: ResponseLike) {
-  if (typeof response.url === 'string' && response.url !== '' && !isUpApiUrl(response.url)) {
+function ensureFromUp(finalUrl: unknown) {
+  if (typeof finalUrl === 'string' && finalUrl !== '' && !isUpApiUrl(finalUrl)) {
     throw new UpUnexpectedResponseError('unexpected-redirect');
   }
 }
@@ -200,7 +202,9 @@ async function attempt(
   try {
     let response: ResponseLike;
     try {
-      const sent = deps.fetch(url, {
+      // Called unbound: a browser's fetch throws "Illegal invocation" if `this` is `deps`.
+      const { fetch } = deps;
+      const sent = fetch(url, {
         method: 'GET',
         headers: { Accept: 'application/json', Authorization: `Bearer ${token}` },
         signal: controller.signal,
@@ -215,11 +219,20 @@ async function attempt(
       return networkFailure();
     }
 
-    if (!Number.isInteger(response?.status)) {
+    // Read each property once, inside a try: a throwing getter must not let a raw error (which
+    // could describe the request) escape, and reading `url` twice could give two answers.
+    let status: unknown;
+    let finalUrl: unknown;
+    try {
+      status = response.status;
+      finalUrl = response.url;
+    } catch {
       throw new UpUnexpectedResponseError('unexpected-status');
     }
-    ensureFromUp(response);
-    const { status } = response;
+    if (typeof status !== 'number' || !Number.isInteger(status)) {
+      throw new UpUnexpectedResponseError('unexpected-status');
+    }
+    ensureFromUp(finalUrl);
 
     if (status === 401) throw new UpUnauthorizedError();
     if (status === 429 || status >= 500) {

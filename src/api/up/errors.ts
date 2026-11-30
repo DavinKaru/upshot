@@ -46,7 +46,9 @@ export class UpRateLimitedError extends UpApiError {
     super(
       retryAfterMs === null
         ? 'Up is rate limiting requests (429). Try again later.'
-        : `Up is rate limiting requests (429) and asked to wait ${Math.ceil(retryAfterMs / 1000)}s.`,
+        : Number.isFinite(retryAfterMs)
+          ? `Up is rate limiting requests (429) and asked to wait ${Math.ceil(retryAfterMs / 1000)}s.`
+          : 'Up is rate limiting requests (429) and asked to wait a very long time.',
     );
   }
 }

@@ -75,8 +75,8 @@ describe('parseRetryAfter', () => {
     },
   );
 
-  it('ignores a number of seconds too big to represent exactly', () => {
-    expect(parseRetryAfter('9'.repeat(30), NOW)).toBeNull();
+  it('reads a number of seconds too big to represent as an endless wait', () => {
+    expect(parseRetryAfter('9'.repeat(30), NOW)).toBe(Infinity);
   });
 });
 
