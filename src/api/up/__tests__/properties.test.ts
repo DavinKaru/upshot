@@ -256,6 +256,32 @@ describe('properties', () => {
     );
   });
 
+  it('redaction removes the token however it is percent-encoded', () => {
+    fc.assert(
+      fc.property(
+        tokenArb,
+        fc.array(fc.constantFrom('raw', 'upper', 'lower'), { minLength: 80, maxLength: 80 }),
+        fc.string(),
+        fc.string(),
+        (token, choices, before, after) => {
+          // Spell each character of the token as itself, or escaped in upper or lower case.
+          const spelt = [...token]
+            .map((char, i) => {
+              const hex = char.charCodeAt(0).toString(16).padStart(2, '0');
+              if (choices[i] === 'upper') return `%${hex.toUpperCase()}`;
+              if (choices[i] === 'lower') return `%${hex.toLowerCase()}`;
+              return char;
+            })
+            .join('');
+          const out = redact(`${before}${spelt}${after}`, token);
+          expect(out).not.toContain(spelt);
+          expect(out).not.toContain(token);
+        },
+      ),
+      { numRuns: 1000 },
+    );
+  });
+
   it('Retry-After is either unreadable or a wait of zero or more', () => {
     fc.assert(
       fc.property(fc.string(), fc.integer({ min: 0, max: 4_102_444_800_000 }), (value, now) => {

@@ -133,30 +133,48 @@ export class UpAbortedError extends UpApiError {
 
 export const REDACTED = '[redacted]';
 
-function percentEncoded(secret: string): string {
-  try {
-    return encodeURIComponent(secret);
-  } catch {
-    return secret; // A lone surrogate can't be encoded, so there's no encoded copy to find.
+/** `[0-9A-Fa-f]`-style: a hex digit in either case. */
+const anyCaseHex = (digit: string) =>
+  /[a-f]/i.test(digit) ? `[${digit.toLowerCase()}${digit.toUpperCase()}]` : digit;
+
+/**
+ * A pattern for every way of spelling `secret` in a URL: each ASCII character either as itself
+ * or percent-encoded, with the hex in either case. So `up:yak:`, `up%3Ayak%3A`, `up%3ayak%3a` and
+ * `%75p%3Ayak:` all match.
+ */
+function spellings(secret: string): RegExp {
+  let source = '';
+  for (const char of secret) {
+    const literal = char.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const code = char.charCodeAt(0);
+    if (char.length > 1 || code >= 0x80) {
+      source += literal;
+      continue;
+    }
+    const [high, low] = code.toString(16).padStart(2, '0');
+    source += `(?:${literal}|%${anyCaseHex(high!)}${anyCaseHex(low!)})`;
   }
+  return new RegExp(source, 'g');
 }
 
 /**
- * Removes every occurrence of `secret` from `text`, and of its percent-encoded spelling, in case
+ * Removes every occurrence of `secret` from `text`, in any percent-encoded spelling too, in case
  * a server echoes the token back from a URL. Replaces repeatedly, so that text built to
  * reassemble the secret around a replacement still can't. That terminates because tokens are
- * longer than the replacement (see `assertValidToken`), so each pass makes the text shorter.
+ * longer than the replacement (see `assertValidToken`), and every match is at least as long as
+ * the secret, so each pass makes the text shorter.
  */
 export function redact(text: string, secret: string): string {
   if (secret.length <= REDACTED.length) {
     throw new RangeError('Secrets to redact must be longer than the replacement text.');
   }
-  const spellings = [...new Set([secret, percentEncoded(secret)])];
+  const pattern = spellings(secret);
   let out = text;
-  while (spellings.some((s) => out.includes(s))) {
-    for (const s of spellings) out = out.split(s).join(REDACTED);
+  for (;;) {
+    const next = out.replace(pattern, REDACTED);
+    if (next === out) return out;
+    out = next;
   }
-  return out;
 }
 
 const MAX_SERVER_TEXT = 300;
