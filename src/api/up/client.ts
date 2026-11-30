@@ -162,6 +162,30 @@ export async function* paginate<T>(
   }
 }
 
+/** Timers treat anything longer than this as 1 ms, so no wait or timeout may exceed it. */
+export const MAX_TIMER_MS = 2 ** 31 - 1;
+/** More tries than this is a mistake: with backoff it would retry for many minutes. */
+export const MAX_ATTEMPTS = 10;
+
+/**
+ * Reads a numeric option. `undefined` means the default, so a caller passing
+ * `{ maxAttempts: undefined }` can't switch off a limit. Anything else must be a finite number in
+ * range, or creating the client fails.
+ */
+function checkedNumber(name: string, value: unknown, fallback: number, min: number, max: number) {
+  if (value === undefined) return fallback;
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < min || value > max) {
+    throw new RangeError(`${name} must be a number from ${min} to ${max}.`);
+  }
+  return value;
+}
+
+function checkedInteger(name: string, value: unknown, fallback: number, min: number, max: number) {
+  const checked = checkedNumber(name, value, fallback, min, max);
+  if (!Number.isInteger(checked)) throw new RangeError(`${name} must be a whole number.`);
+  return checked;
+}
+
 export function createUpClient(options: UpClientOptions): UpClient {
   // The token lives only in this closure: it isn't a property of the client, so logging or
   // serialising the client can't reveal it.
@@ -171,18 +195,51 @@ export function createUpClient(options: UpClientOptions): UpClient {
   const globalFetch = globalThis.fetch as unknown as FetchLike | undefined;
   const fetchImpl = options.fetch ?? globalFetch;
   if (typeof fetchImpl !== 'function') throw new TypeError('No fetch implementation available.');
-  const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
-  if (!(timeoutMs > 0)) throw new RangeError('timeoutMs must be positive.');
-  const maxPages = options.maxPages ?? DEFAULT_MAX_PAGES;
-
+  const retry = options.retry ?? {};
   const deps: HttpDeps = {
     fetch: fetchImpl,
     sleep: options.sleep ?? abortableSleep,
     random: options.random ?? Math.random,
     now: options.now ?? Date.now,
-    timeoutMs,
-    retry: { ...DEFAULT_RETRY, ...options.retry },
+    timeoutMs: checkedNumber('timeoutMs', options.timeoutMs, DEFAULT_TIMEOUT_MS, 1, MAX_TIMER_MS),
+    retry: {
+      maxAttempts: checkedInteger(
+        'retry.maxAttempts',
+        retry.maxAttempts,
+        DEFAULT_RETRY.maxAttempts,
+        1,
+        MAX_ATTEMPTS,
+      ),
+      baseDelayMs: checkedNumber(
+        'retry.baseDelayMs',
+        retry.baseDelayMs,
+        DEFAULT_RETRY.baseDelayMs,
+        0,
+        MAX_TIMER_MS,
+      ),
+      maxDelayMs: checkedNumber(
+        'retry.maxDelayMs',
+        retry.maxDelayMs,
+        DEFAULT_RETRY.maxDelayMs,
+        0,
+        MAX_TIMER_MS,
+      ),
+      maxRetryAfterMs: checkedNumber(
+        'retry.maxRetryAfterMs',
+        retry.maxRetryAfterMs,
+        DEFAULT_RETRY.maxRetryAfterMs,
+        0,
+        MAX_TIMER_MS,
+      ),
+    },
   };
+  const maxPages = checkedInteger(
+    'maxPages',
+    options.maxPages,
+    DEFAULT_MAX_PAGES,
+    1,
+    Number.MAX_SAFE_INTEGER,
+  );
 
   const get = (url: string, signal?: AbortSignal) => getJson(url, token, deps, signal);
 

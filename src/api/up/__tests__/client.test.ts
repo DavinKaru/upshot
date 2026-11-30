@@ -11,6 +11,8 @@ import {
 
 import {
   DEFAULT_MAX_PAGES,
+  MAX_ATTEMPTS,
+  MAX_TIMER_MS,
   createUpClient,
   paginate,
   toRfc3339,
@@ -18,11 +20,13 @@ import {
 } from '../client';
 import {
   UpAbortedError,
+  UpRateLimitedError,
   UpRequestError,
+  UpServerError,
   UpUnauthorizedError,
   UpUnexpectedResponseError,
 } from '../errors';
-import type { FetchLike } from '../http';
+import { DEFAULT_RETRY, type FetchLike } from '../http';
 import type { Page } from '../validate';
 
 const BASE = 'https://api.up.com.au/api/v1';
@@ -418,4 +422,87 @@ describe('toRfc3339', () => {
       expect(toRfc3339(value, 'since')).toBe(value);
     },
   );
+});
+
+describe('next links that repeat a page or leave /api/v1/', () => {
+  it('refuses a next link that is the same page with a #fragment', async () => {
+    const fetch = scriptedFetch([{ body: listBody([tx(1)], `${pageUrl('a')}#2`) }]);
+    const error = (await caught(
+      collect(client(fetch).transactions()),
+    )) as UpUnexpectedResponseError;
+    expect(error.reason).toBe('unsafe-link');
+    expect(fetch.calls).toHaveLength(1);
+  });
+
+  it('refuses a next link spelt with a dot segment', async () => {
+    const fetch = scriptedFetch([
+      { body: listBody([tx(1)], `${BASE}/x/../transactions?page%5Bsize%5D=100`) },
+    ]);
+    const error = (await caught(
+      collect(client(fetch).transactions()),
+    )) as UpUnexpectedResponseError;
+    expect(error.reason).toBe('unsafe-link');
+    expect(fetch.calls).toHaveLength(1);
+  });
+
+  it.each(['..', '.'])('refuses the account ID %p before any request', (accountId) => {
+    const fetch = scriptedFetch([]);
+    expect(() => client(fetch).accountTransactions(accountId)).toThrow(TypeError);
+    expect(fetch.calls).toHaveLength(0);
+  });
+});
+
+describe('client options', () => {
+  it('uses the defaults for options passed as undefined, so limits stay on', async () => {
+    const fetch = scriptedFetch(Array.from({ length: 10 }, () => ({ status: 503 })));
+    const upClient = client(fetch, {
+      timeoutMs: undefined,
+      maxPages: undefined,
+      retry: {
+        maxAttempts: undefined,
+        baseDelayMs: undefined,
+        maxDelayMs: undefined,
+        maxRetryAfterMs: undefined,
+      },
+    });
+    await expect(upClient.ping()).rejects.toBeInstanceOf(UpServerError);
+    expect(fetch.calls).toHaveLength(DEFAULT_RETRY.maxAttempts);
+  });
+
+  it('still refuses a long Retry-After when maxRetryAfterMs is passed as undefined', async () => {
+    const fetch = scriptedFetch([{ status: 429, headers: { 'Retry-After': '86400' } }]);
+    const { sleep, waits } = recordingSleep();
+    const upClient = client(fetch, { sleep, retry: { maxRetryAfterMs: undefined } });
+    await expect(upClient.ping()).rejects.toBeInstanceOf(UpRateLimitedError);
+    expect(waits).toEqual([]);
+  });
+
+  it.each([
+    ['timeoutMs', { timeoutMs: Infinity }],
+    ['timeoutMs', { timeoutMs: 2 ** 31 }],
+    ['timeoutMs', { timeoutMs: NaN }],
+    ['timeoutMs', { timeoutMs: -1 }],
+    ['maxPages', { maxPages: 0 }],
+    ['maxPages', { maxPages: NaN }],
+    ['maxPages', { maxPages: 1.5 }],
+    ['retry.maxAttempts', { retry: { maxAttempts: 0 } }],
+    ['retry.maxAttempts', { retry: { maxAttempts: NaN } }],
+    ['retry.maxAttempts', { retry: { maxAttempts: 2.5 } }],
+    ['retry.maxAttempts', { retry: { maxAttempts: MAX_ATTEMPTS + 1 } }],
+    ['retry.baseDelayMs', { retry: { baseDelayMs: -5 } }],
+    ['retry.maxDelayMs', { retry: { maxDelayMs: Infinity } }],
+    ['retry.maxRetryAfterMs', { retry: { maxRetryAfterMs: MAX_TIMER_MS + 1 } }],
+  ] as [string, Partial<UpClientOptions>][])(
+    'rejects a bad %s when creating the client',
+    (name, options) => {
+      expect(() => client(scriptedFetch([]), options)).toThrow(
+        new RegExp(name.replace('.', '\\.')),
+      );
+    },
+  );
+
+  it('accepts the largest timeout a timer can hold', async () => {
+    const fetch = scriptedFetch([{ body: PING }]);
+    await expect(client(fetch, { timeoutMs: MAX_TIMER_MS }).ping()).resolves.toEqual(PING);
+  });
 });
