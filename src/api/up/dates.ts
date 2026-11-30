@@ -30,7 +30,9 @@ export function isRfc3339(value: unknown): value is string {
     day <= daysInMonth &&
     hour <= 23 &&
     minute <= 59 &&
-    second <= 60 && // RFC 3339 allows a leap second
+    // No 60: RFC 3339 allows a leap second, but JavaScript dates can't hold one, and Up
+    // never sends one.
+    second <= 59 &&
     offsetHour <= 23 &&
     offsetMinute <= 59
   );

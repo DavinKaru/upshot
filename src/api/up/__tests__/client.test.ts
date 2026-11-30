@@ -197,6 +197,8 @@ describe('transactions', () => {
     '2026-11-01T00:60:00Z',
     '2026-11-01T00:00:00+24:00',
     '2026-00-10T00:00:00Z',
+    '2026-12-31T23:59:60Z',
+    '2026-11-01T12:00:60+11:00',
   ])('rejects the date %p', (since) => {
     expect(() => client(scriptedFetch([])).transactions({ since })).toThrow(RangeError);
   });
@@ -214,14 +216,12 @@ describe('transactions', () => {
     },
   );
 
-  it.each([
-    '2028-02-29T00:00:00Z',
-    '2000-02-29T00:00:00Z',
-    '2026-12-31T23:59:60Z',
-    '0000-02-29T00:00:00Z',
-  ])('accepts the real (if unusual) date %p', (since) => {
-    expect(() => client(scriptedFetch([])).transactions({ since })).not.toThrow();
-  });
+  it.each(['2028-02-29T00:00:00Z', '2000-02-29T00:00:00Z', '0000-02-29T00:00:00Z'])(
+    'accepts the real (if unusual) date %p',
+    (since) => {
+      expect(() => client(scriptedFetch([])).transactions({ since })).not.toThrow();
+    },
+  );
 
   it('yields transactions from every page in order', async () => {
     const fetch = scriptedFetch([

@@ -129,6 +129,7 @@ describe('isTransaction', () => {
     ],
     ['a createdAt that is not a date', (t: any) => (t.attributes.createdAt = 'made-up')],
     ['an impossible createdAt', (t: any) => (t.attributes.createdAt = '2026-02-31T00:00:00Z')],
+    ['a 60-second createdAt', (t: any) => (t.attributes.createdAt = '2026-11-01T12:00:60+11:00')],
     ['a settledAt that is not a date', (t: any) => (t.attributes.settledAt = 'soon')],
     ['a numeric transactionType', (t: any) => (t.attributes.transactionType = 3)],
   ])('rejects a transaction with %s', (_label, change) => {
