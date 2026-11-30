@@ -90,7 +90,12 @@ export interface TokenStore {
  * AuthenticationHelper.kt and SecureStoreExceptions.swift). Unknown errors are storage errors.
  */
 export function classifyError(error: unknown): FailureReason | 'invalidated' {
-  const message = error instanceof Error ? error.message : String(error);
+  let message: string;
+  try {
+    message = error instanceof Error ? error.message : String(error);
+  } catch {
+    message = ''; // For example an object with no prototype, which String() can't convert.
+  }
   if (/permanently invalidated|KeyPermanentlyInvalidated/i.test(message)) return 'invalidated';
   if (/cancel/i.test(message)) return 'cancelled';
   if (/lockout/i.test(message)) return 'locked-out';
@@ -137,8 +142,13 @@ export function createTokenStore(store: SecureStoreLike = SecureStore): TokenSto
     // Try both even if the first fails, so a failure can't leave the other behind. The token
     // goes first: a leftover marker only means "needs reconnecting", a leftover token is worse.
     const results = await Promise.allSettled([
-      store.deleteItemAsync(TOKEN_KEY, { keychainService: TOKEN_SERVICE }),
-      store.deleteItemAsync(MARKER_KEY, { keychainService: MARKER_SERVICE }),
+      // Wrapped so a synchronous throw becomes a rejection, rather than escaping clear().
+      Promise.resolve().then(() =>
+        store.deleteItemAsync(TOKEN_KEY, { keychainService: TOKEN_SERVICE }),
+      ),
+      Promise.resolve().then(() =>
+        store.deleteItemAsync(MARKER_KEY, { keychainService: MARKER_SERVICE }),
+      ),
     ]);
     return results.every((r) => r.status === 'fulfilled')
       ? { ok: true }

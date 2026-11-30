@@ -432,6 +432,27 @@ describe('tokenStore', () => {
   });
 });
 
+describe('native failures in odd shapes', () => {
+  it('load returns a result when the store rejects with a value String() cannot convert', async () => {
+    const { tokens, store } = setup();
+    await tokens.save(FAKE_TOKEN);
+    (store.getItemAsync as jest.Mock).mockImplementationOnce(() =>
+      Promise.reject(Object.create(null)),
+    );
+    await expect(tokens.load()).resolves.toEqual({ status: 'failed', reason: 'storage-error' });
+  });
+
+  it('clear returns a result when a delete throws synchronously, and still deletes the rest', async () => {
+    const { tokens, store, has } = setup();
+    await tokens.save(FAKE_TOKEN);
+    (store.deleteItemAsync as jest.Mock).mockImplementationOnce(() => {
+      throw new Error('Made-up synchronous failure');
+    });
+    await expect(tokens.clear()).resolves.toEqual({ ok: false, reason: 'storage-error' });
+    expect(has(MARKER_KEY, MARKER_SERVICE)).toBe(false);
+  });
+});
+
 describe('load when the marker cannot be read', () => {
   it('classifies the error like a failed token read, for example on a locked iPhone', async () => {
     const { tokens, state } = setup();
