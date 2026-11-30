@@ -116,7 +116,8 @@ export function createTokenStore(store: SecureStoreLike = SecureStore): TokenSto
     keychainService: TOKEN_SERVICE,
     keychainAccessible: store.WHEN_UNLOCKED_THIS_DEVICE_ONLY,
     requireAuthentication: true,
-    ...(prompt === undefined ? {} : { authenticationPrompt: prompt }),
+    // Android can't show an empty prompt (androidx throws), so blank means the platform default.
+    ...(typeof prompt === 'string' && prompt.trim() !== '' ? { authenticationPrompt: prompt } : {}),
   });
   const markerOptions: SecureStore.SecureStoreOptions = {
     keychainService: MARKER_SERVICE,

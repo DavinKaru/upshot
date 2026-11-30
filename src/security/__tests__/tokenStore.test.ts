@@ -53,6 +53,19 @@ describe('save', () => {
     expect(option(TOKEN_KEY, TOKEN_SERVICE)).not.toHaveProperty('authenticationPrompt');
   });
 
+  it.each(['', '   '])(
+    'treats the blank prompt %p as none, because Android refuses an empty one',
+    async (prompt) => {
+      const { tokens, option, store } = setup();
+      await tokens.save(FAKE_TOKEN, prompt);
+      expect(option(TOKEN_KEY, TOKEN_SERVICE)).not.toHaveProperty('authenticationPrompt');
+      await tokens.load(prompt);
+      for (const [key, options] of (store.getItemAsync as jest.Mock).mock.calls) {
+        if (key === TOKEN_KEY) expect(options).not.toHaveProperty('authenticationPrompt');
+      }
+    },
+  );
+
   it('never stores the token without biometrics', async () => {
     const { tokens, state, store } = setup();
     state.biometrics = false;
