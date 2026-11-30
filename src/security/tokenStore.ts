@@ -193,8 +193,10 @@ export function createTokenStore(store: SecureStoreLike = SecureStore): TokenSto
       let marker: boolean;
       try {
         marker = await hasMarker();
-      } catch {
-        return { status: 'failed', reason: 'storage-error' };
+      } catch (error) {
+        // For example "User interaction is not allowed." while the phone is locked.
+        const reason = classifyError(error);
+        return { status: 'failed', reason: reason === 'invalidated' ? 'storage-error' : reason };
       }
 
       let token: string | null;

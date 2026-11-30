@@ -419,6 +419,27 @@ describe('tokenStore', () => {
   });
 });
 
+describe('load when the marker cannot be read', () => {
+  it('classifies the error like a failed token read, for example on a locked iPhone', async () => {
+    const { tokens, state } = setup();
+    await tokens.save(FAKE_TOKEN);
+    state.failNext.get = [
+      new Error(
+        "Calling the 'getValueWithKeyAsync' function has failed\n→ Caused by: User interaction is not allowed.",
+      ),
+    ];
+    await expect(tokens.load()).resolves.toEqual({ status: 'failed', reason: 'auth-failed' });
+  });
+
+  it('reports an invalidation-looking marker error as a storage error', async () => {
+    const { tokens, state, has } = setup();
+    await tokens.save(FAKE_TOKEN);
+    state.failNext.get = [new Error('KeyPermanentlyInvalidatedException')];
+    await expect(tokens.load()).resolves.toEqual({ status: 'failed', reason: 'storage-error' });
+    expect(has(TOKEN_KEY, TOKEN_SERVICE)).toBe(true);
+  });
+});
+
 describe('operations at the same time', () => {
   const SECOND = `${FAKE_TOKEN}SECOND`;
 
