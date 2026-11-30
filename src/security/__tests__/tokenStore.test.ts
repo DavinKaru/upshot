@@ -18,6 +18,15 @@ function setup() {
   return { ...fake, tokens: createTokenStore(fake.store) };
 }
 
+/** Turns [error, reason] rows into objects with a short label, for readable test names. */
+function labelled(rows: [Error, string][]) {
+  return rows.map(([error, reason]) => ({
+    label: JSON.stringify(error.message.split('\n').pop()!.slice(0, 60)),
+    error,
+    reason,
+  }));
+}
+
 const ANDROID_CANCEL = new Error(
   "Calling the 'getValueWithKeyAsync' function has failed\n→ Caused by: Could not authenticate the user: User canceled the authentication. Cancel",
 );
@@ -117,27 +126,32 @@ describe('save', () => {
     expect(store.setItemAsync).not.toHaveBeenCalled();
   });
 
-  it.each([
-    [ANDROID_CANCEL, 'cancelled'],
-    [new Error('Could not authenticate the user: Lockout. Too many attempts'), 'locked-out'],
-    [
-      new Error('Could not authenticate the user: No biometrics are currently enrolled'),
-      'biometrics-unavailable',
-    ],
-    [
-      new Error(
-        'Could not encrypt the value: The key has been permanently invalidated and cannot be reinitialized',
-      ),
-      'invalidated',
-    ],
-    [new Error('Something nobody expected'), 'storage-error'],
-  ])('reports a failed write (%s) as %s and leaves nothing behind', async (error, reason) => {
-    const { tokens, state, has } = setup();
-    state.failNext.set = [error];
-    await expect(tokens.save(FAKE_TOKEN)).resolves.toEqual({ ok: false, reason });
-    expect(has(TOKEN_KEY, TOKEN_SERVICE)).toBe(false);
-    expect(has(MARKER_KEY, MARKER_SERVICE)).toBe(false);
-  });
+  it.each(
+    labelled([
+      [ANDROID_CANCEL, 'cancelled'],
+      [new Error('Could not authenticate the user: Lockout. Too many attempts'), 'locked-out'],
+      [
+        new Error('Could not authenticate the user: No biometrics are currently enrolled'),
+        'biometrics-unavailable',
+      ],
+      [
+        new Error(
+          'Could not encrypt the value: The key has been permanently invalidated and cannot be reinitialized',
+        ),
+        'invalidated',
+      ],
+      [new Error('Something nobody expected'), 'storage-error'],
+    ]),
+  )(
+    'reports a failed write ($label) as $reason and leaves nothing behind',
+    async ({ error, reason }) => {
+      const { tokens, state, has } = setup();
+      state.failNext.set = [error];
+      await expect(tokens.save(FAKE_TOKEN)).resolves.toEqual({ ok: false, reason });
+      expect(has(TOKEN_KEY, TOKEN_SERVICE)).toBe(false);
+      expect(has(MARKER_KEY, MARKER_SERVICE)).toBe(false);
+    },
+  );
 
   it('rolls back the token if the marker cannot be written', async () => {
     const { tokens, state, has } = setup();
@@ -210,37 +224,39 @@ describe('load', () => {
     await expect(tokens.load()).resolves.toEqual({ status: 'needs-reconnect' });
   });
 
-  it.each([
-    [ANDROID_CANCEL, 'cancelled'],
-    [
-      new Error(
-        "Calling the 'getValueWithKeyAsync' function has failed\n→ Caused by: User canceled the operation.",
-      ),
-      'cancelled',
-    ],
-    [
-      new Error('Could not authenticate the user: Lockout permanent. Too many attempts'),
-      'locked-out',
-    ],
-    [new Error('Could not authenticate the user: Timeout. Took too long'), 'auth-failed'],
-    [new Error('User interaction is not allowed.'), 'auth-failed'],
-    [
-      new Error(
-        'Could not authenticate the user: Cannot display biometric prompt when the app is not in the foreground',
-      ),
-      'auth-failed',
-    ],
-    [
-      new Error(
-        'Could not authenticate the user: No hardware available for biometric authentication.',
-      ),
-      'biometrics-unavailable',
-    ],
-    [
-      new Error("Could not decrypt the value for key 'upshot.upToken'. Caused by: bad tag"),
-      'storage-error',
-    ],
-  ])('keeps the token when the read fails with %s (%s)', async (error, reason) => {
+  it.each(
+    labelled([
+      [ANDROID_CANCEL, 'cancelled'],
+      [
+        new Error(
+          "Calling the 'getValueWithKeyAsync' function has failed\n→ Caused by: User canceled the operation.",
+        ),
+        'cancelled',
+      ],
+      [
+        new Error('Could not authenticate the user: Lockout permanent. Too many attempts'),
+        'locked-out',
+      ],
+      [new Error('Could not authenticate the user: Timeout. Took too long'), 'auth-failed'],
+      [new Error('User interaction is not allowed.'), 'auth-failed'],
+      [
+        new Error(
+          'Could not authenticate the user: Cannot display biometric prompt when the app is not in the foreground',
+        ),
+        'auth-failed',
+      ],
+      [
+        new Error(
+          'Could not authenticate the user: No hardware available for biometric authentication.',
+        ),
+        'biometrics-unavailable',
+      ],
+      [
+        new Error("Could not decrypt the value for key 'upshot.upToken'. Caused by: bad tag"),
+        'storage-error',
+      ],
+    ]),
+  )('keeps the token when the read fails with $label ($reason)', async ({ error, reason }) => {
     const { tokens, state, has } = setup();
     await tokens.save(FAKE_TOKEN);
     state.failNext.get = [NO_FAILURE, error];
